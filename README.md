@@ -1,3 +1,24 @@
 # MEF — Monitor de Exposición y Filtraciones
 
-Módulo para premoscorp.com.
+Módulo para `premoscorp.com`. Sensores pasivos a nivel dominio, costo $0, sin PII ni pasos de remediación.
+
+## Estado
+
+- `src/lib/mef/types.ts` — contrato `SensorResult` / `Finding` (qué falla, evidencia, por qué importa).
+- `src/lib/mef/validator.ts` — validación FQDN y guardarraíl anti-SSRF (`isBlockedIp`, `assertPublicHost`).
+- `src/lib/mef/runner.ts` — orquestador: `Promise.allSettled` + timeout de 8 s por sensor (aborta la señal).
+- `src/lib/mef/sensors/sensorA.ts` — Sensor A: MX, SPF, `_dmarc`, DNSBL (`dbl.spamhaus.org`, `multi.surbl.org`, `zen.spamhaus.org`).
+
+## Desarrollo
+
+```bash
+npm install
+npm test         # vitest con DNS simulado
+npm run typecheck
+```
+
+### Nota sobre DNSBL
+
+Spamhaus y SURBL rechazan consultas que llegan desde resolvedores públicos (Google, Cloudflare, etc.) y responden
+con códigos especiales. El Sensor A los trata como `indeterminado`, nunca como `listado`. En producción conviene
+pasar `dnsServers` a `createSensorA` apuntando a un resolvedor propio, o usar la Data Query Service gratuita de Spamhaus.
