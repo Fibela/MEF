@@ -5,3 +5,7 @@ export * from './dns';
 export * from './runner';
 export { sensorA, createSensorA } from './sensors/sensorA';
 export type { SensorAData, SpoofingStatus, BlacklistStatus } from './sensors/sensorA';
+export { sensorB, createSensorB, generateVariants } from './sensors/sensorB';
+export type { SensorBData, Variant, VariantCheck, VariantTechnique } from './sensors/sensorB';
+export { sensorD, createSensorD } from './sensors/sensorD';
+export type { SensorDData } from './sensors/sensorD';
