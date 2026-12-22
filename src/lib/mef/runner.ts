@@ -10,28 +10,6 @@ export class SensorTimeoutError extends Error {
   }
 }
 
-/**
- * Códigos que los sensores pueden mostrar al frontend. Cualquier otro mensaje se reduce a
- * "sensor_error" para no filtrar detalles internos.
- */
-export const PUBLIC_ERROR_CODES: ReadonlySet<string> = new Set([
-  'domain_not_found',
-  'dns_lookup_failed',
-  'github_unreachable',
-  'github_rate_limited',
-  'github_forbidden',
-  'github_bad_token',
-  'github_unavailable',
-  'github_bad_response',
-  // Sensor C (verificado)
-  'host_unreachable',
-  'blocked_address',
-  'checks_inconclusive',
-]);
-
-/** Cuántos sensores aplicables terminaron: todos, algunos o ninguno. Los omitidos no cuentan. */
-export type ScanCoverage = 'full' | 'partial' | 'none';
-
 export interface RunOptions {
   timeoutMs?: number;
   now?: () => number;
@@ -40,16 +18,8 @@ export interface RunOptions {
 export interface ScanResult {
   domain: string;
   mode: ScanMode;
-  /** Riesgo máximo de los sensores que terminaron; null si ninguno terminó (no se revisó nada). */
-  overallRisk: RiskLevel | null;
-  /** Si no es "full", overallRisk solo refleja lo que sí se pudo revisar. */
-  coverage: ScanCoverage;
+  overallRisk: RiskLevel;
   results: SensorResult[];
-}
-
-function publicErrorCode(reason: unknown): string {
-  const message = reason instanceof Error ? reason.message : '';
-  return PUBLIC_ERROR_CODES.has(message) ? message : 'sensor_error';
 }
 
 async function runOne(
@@ -122,13 +92,11 @@ export async function runSensors(
       findings: [],
       data: null,
       durationMs: now() - startedAt[i]!,
-      error: isTimeout ? 'timeout' : publicErrorCode(r.reason),
+      // Mensaje genérico: no se propagan detalles internos al frontend.
+      error: isTimeout ? 'timeout' : 'sensor_error',
     };
   });
 
-  const applicable = results.filter((r) => r.status !== 'skipped');
-  const risks = results.flatMap((r) => (r.risk ? [r.risk] : []));
-  const coverage: ScanCoverage =
-    risks.length === 0 ? 'none' : risks.length === applicable.length ? 'full' : 'partial';
-  return { domain, mode, overallRisk: risks.length ? maxRisk(risks) : null, coverage, results };
+  const overallRisk = maxRisk(results.flatMap((r) => (r.risk ? [r.risk] : [])));
+  return { domain, mode, overallRisk, results };
 }

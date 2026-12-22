@@ -49,7 +49,7 @@ export interface SensorResult<TData = unknown> {
   /** Datos estructurados propios de cada sensor (solo metadatos agregados). */
   data: TData | null;
   durationMs: number;
-  /** Código de error (ver PUBLIC_ERROR_CODES en runner.ts), nunca con datos de terceros. */
+  /** Mensaje de error genérico, nunca con datos de terceros. */
   error?: string;
 }
 
