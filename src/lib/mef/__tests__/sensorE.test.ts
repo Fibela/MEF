@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runSensors } from '../runner';
 import { runMefScan } from '../scan';
 import type { FetchLike } from '../sensors/sensorD';
-import { createSensorE, queryBreachSources } from '../sensors/sensorE';
+import { createSensorE, queryBreachSources, type BreachSource } from '../sensors/sensorE';
 import type { Sensor } from '../types';
 import { confirmDomainVerification, createChallenge } from '../verification';
 import { fakeDns } from './fakeDns';
@@ -31,7 +31,13 @@ function api(replies: { x?: Reply; h?: Reply } = {}) {
     return new Response(r.raw ?? JSON.stringify(r.body ?? {}), { status: r.status ?? 200 });
   });
 }
-const query = (f: FetchLike, domain = D) => queryBreachSources(domain, new AbortController().signal, { fetch: f });
+const BOTH: BreachSource[] = ['xposedornot', 'hudsonrock'];
+const query = (f: FetchLike, domain = D, sources = BOTH) => queryBreachSources(domain, new AbortController().signal, sources, { fetch: f });
+const hosts = (f: ReturnType<typeof api>) => f.mock.calls.map(([u]) => new URL(u).hostname).sort();
+const enable = (xposedornot?: string, hudsonrock?: string) => {
+  vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', xposedornot);
+  vi.stubEnv('MEF_ENABLE_HUDSON_ROCK', hudsonrock);
+};
 const codes = (o: { findings: Array<{ code: string }> }) => o.findings.map((f) => f.code);
 
 afterEach(() => vi.unstubAllEnvs());
@@ -39,22 +45,48 @@ afterEach(() => vi.unstubAllEnvs());
 describe('interruptor y verificación §5', () => {
   const run = (f: FetchLike, mode: 'public_passive' | 'verified_full') => runSensors([createSensorE({ fetch: f }) as Sensor], D, mode);
 
-  it.each([undefined, '', 'false', '1', 'yes', 'TRUE '])('MEF_ENABLE_EXTERNAL_BREACHES=%j → apagado y sin peticiones', async (v) => {
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', v);
+  it.each([undefined, '', 'false', '1', 'yes', 'TRUE '])('los dos interruptores en %j → apagado y sin peticiones', async (v) => {
+    enable(v, v);
     const f = api();
     expect((await run(f, 'verified_full')).results[0]).toMatchObject({ sensor: 'E', status: 'skipped' });
     expect(f).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['true', undefined, ['api.xposedornot.com']],
+    ['true', 'false', ['api.xposedornot.com']],
+    [undefined, 'true', ['cavalier.hudsonrock.com']],
+    ['true', 'true', ['api.xposedornot.com', 'cavalier.hudsonrock.com']],
+  ])('XposedOrNot=%j y Hudson Rock=%j → solo consulta %j', async (x, h, expected) => {
+    enable(x, h);
+    const f = api();
+    expect((await run(f, 'verified_full')).results[0]!.status).toBe('ok');
+    expect(hosts(f)).toEqual(expected);
+  });
+
+  it('una fuente apagada no se presenta como fallo ni como cero', async () => {
+    const x = await query(api(), D, ['xposedornot']);
+    expect(x).toMatchObject({ findings: [], data: { sources: { xposedornot: 'ok', hudsonrock: 'not_queried' }, infostealers: null } });
+    const h = await query(api(), D, ['hudsonrock']);
+    expect(h).toMatchObject({ findings: [], data: { sources: { xposedornot: 'not_queried', hudsonrock: 'ok' }, breaches: null } });
+  });
+
+  it('con Hudson Rock apagado, un fallo de XposedOrNot es un error y no recurre a Hudson Rock', async () => {
+    enable('true', 'false');
+    const f = api({ x: { status: 503 } });
+    expect((await run(f, 'verified_full')).results[0]).toMatchObject({ status: 'error', error: 'breach_sources_unavailable' });
+    expect(hosts(f)).toEqual(['api.xposedornot.com']);
+  });
+
   it('encendido pero sin verificar → omitido y sin peticiones', async () => {
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
+    enable('true', 'true');
     const f = api();
     expect((await run(f, 'public_passive')).results[0]!.status).toBe('skipped');
     expect(f).not.toHaveBeenCalled();
   });
 
   it('runMefScan: solo consulta con la llave de un dominio verificado', async () => {
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
+    enable('true', 'true');
     const c = createChallenge(D)!;
     const dns = fakeDns({ txt: { [D]: [[c.txtValue]] } });
     const store = memoryStore();
@@ -151,7 +183,7 @@ describe('sanitización de PII', () => {
         }),
       },
     });
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
+    enable('true', 'true');
     const scan = await runSensors([createSensorE({ fetch: f }) as Sensor], D, 'verified_full');
     expect(scan.results[0]!.status).toBe('ok');
     const s = JSON.stringify(scan);
@@ -208,7 +240,7 @@ describe('fallos de las fuentes', () => {
   });
 
   it('si fallan las dos → error público, sin verde falso', async () => {
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
+    enable('true', 'true');
     const f = api({ x: { status: 500 }, h: new Error('secreto') });
     const r = await runSensors([createSensorE({ fetch: f }) as Sensor], D, 'verified_full');
     expect(r).toMatchObject({ overallRisk: null, results: [{ status: 'error', error: 'breach_sources_unavailable' }] });
@@ -220,12 +252,12 @@ describe('fallos de las fuentes', () => {
       url.includes('hudsonrock')
         ? new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
         : quick(url, init);
-    const out = await queryBreachSources(D, new AbortController().signal, { fetch: f, sourceTimeoutMs: 20 });
+    const out = await queryBreachSources(D, new AbortController().signal, BOTH, { fetch: f, sourceTimeoutMs: 20 });
     expect(out.data.sources).toEqual({ xposedornot: 'ok', hudsonrock: 'unavailable' });
   });
 
   it('el timeout del runner cancela las dos peticiones', async () => {
-    vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
+    enable('true', 'true');
     const signals: AbortSignal[] = [];
     const f: FetchLike = (_u, init) => new Promise((_, reject) => {
       signals.push(init.signal!);

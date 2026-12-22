@@ -16,7 +16,7 @@ Todos son pasivos salvo el Sensor C. Los sensores C y E solo corren en dominios 
 - `src/lib/mef/verification.ts` — verificación §5 por DNS TXT (`premos-verify=`). `supabaseStore.ts` la guarda en Supabase.
 - `src/lib/mef/sensors/sensorC.ts` — Sensor C: archivos sensibles expuestos, con detección de soft-404. Solo `verified_full`.
 - `src/lib/mef/sensors/sensorE.ts` — Sensor E: brechas externas (XposedOrNot y Hudson Rock). **Apagado por defecto**;
-  exige `MEF_ENABLE_EXTERNAL_BREACHES=true` y `verified_full`. Solo nombres de brechas, años, categorías y conteos.
+  exige `verified_full` y el interruptor de cada fuente. Solo nombres de brechas, años, categorías y conteos.
 - `src/lib/mef/scan.ts` — `runMefScan`: punto de entrada para la API. Decide el modo en el servidor.
 - `src/lib/mef/report.ts` — informe para el navegador y la caché. Lista blanca: no pasan IPs, servidores de correo ni evidencia en texto.
 - `src/lib/mef/server/` — API (`scan`, `challenge`, `verify`) como funciones `Request → Response`, con caché de 24 h y límite por IP.
@@ -58,8 +58,15 @@ El sitio llama a `createMefHandlers({ supabase, env, hashClient })` y publica tr
 
 ## Fuentes externas de brechas (Sensor E)
 
-Con `MEF_ENABLE_EXTERNAL_BREACHES` ausente o con cualquier valor distinto de `true`, el sensor sale como `skipped` y no
-hace ninguna petición. Encenderlo es una decisión legal, no técnica. Lo que dicen las fuentes (revisado el 21 dic 2026):
+Cada fuente tiene su interruptor, independiente del otro y apagado salvo que valga exactamente `true`:
+
+| Variable | Fuente | Por defecto |
+|---|---|---|
+| `MEF_ENABLE_EXTERNAL_BREACHES` | XposedOrNot | `false` |
+| `MEF_ENABLE_HUDSON_ROCK` | Hudson Rock | `false` |
+
+Una fuente apagada no recibe ninguna petición y no aparece en el informe. Con las dos apagadas, el sensor sale como
+`skipped`. Encender una fuente es una decisión legal, no técnica. Lo que dicen las fuentes (revisado el 21 dic 2026):
 
 - **XposedOrNot** ([condiciones](https://xposedornot.com/terms)): la API gratuita es para uso personal, investigación,
   educación y herramientas gratuitas; un servicio a clientes o que genere ingresos necesita un plan comercial. Exige dar
@@ -67,7 +74,7 @@ hace ninguna petición. Encenderlo es una decisión legal, no técnica. Lo que d
 - **Hudson Rock** ([condiciones](https://www.hudsonrock.com/tos)): el endpoint gratuito no pide llave, pero sus condiciones
   no dicen si se permite el uso comercial. Conviene pedir confirmación por escrito.
 
-Si una fuente falla, `data.sources` lo indica y aparece el hallazgo `e.source.incomplete`; si fallan las dos, el sensor
+Si una fuente encendida falla, `data.sources` lo indica y aparece `e.source.incomplete`; si fallan todas, el sensor
 termina en error. Hudson Rock solo se consulta para el dominio principal, no para subdominios. El Sensor E no forma parte
 de `mef:smoke` porque el registro de Actions es público.
 
