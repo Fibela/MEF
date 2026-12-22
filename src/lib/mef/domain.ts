@@ -20,3 +20,8 @@ export function registrableDomain(domain: string): string {
   const { label, suffix } = splitDomain(domain);
   return `${label}.${suffix}`;
 }
+
+/** Quita "www.": su correo y su reputación son los del dominio principal ("www.empresa.com" → "empresa.com"). */
+export function stripWww(domain: string): string {
+  return /^www(\.|$)/.test(splitDomain(domain).prefix) ? domain.slice(4) : domain;
+}
