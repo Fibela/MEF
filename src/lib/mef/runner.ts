@@ -27,6 +27,8 @@ export const PUBLIC_ERROR_CODES: ReadonlySet<string> = new Set([
   'host_unreachable',
   'blocked_address',
   'checks_inconclusive',
+  // Sensor E (verificado y con interruptor)
+  'breach_sources_unavailable',
 ]);
 
 /** Cuántos sensores aplicables terminaron: todos, algunos o ninguno. Los omitidos no cuentan. */

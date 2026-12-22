@@ -12,6 +12,8 @@ export { sensorD, createSensorD } from './sensors/sensorD';
 export type { SensorDData } from './sensors/sensorD';
 export { sensorC, createSensorC } from './sensors/sensorC';
 export type { SensorCData, ExposureCategory } from './sensors/sensorC';
+export { sensorE, createSensorE, BREACH_SOURCE_CREDITS } from './sensors/sensorE';
+export type { SensorEData, BreachDataType, BreachSource, KnownBreach, SourceStatus } from './sensors/sensorE';
 export * from './verification';
 export * from './supabaseStore';
 export * from './scan';
