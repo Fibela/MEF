@@ -6,6 +6,7 @@
  * No incluye pasos de remediación.
  */
 import { createSystemDns, isNoData, type MefDns } from '../dns';
+import { registrableDomain } from '../domain';
 import { maxRisk } from '../risk';
 import type { Finding, RiskLevel, Sensor, SensorOutput } from '../types';
 import { isBlockedIp } from '../validator';
@@ -38,7 +39,7 @@ export interface DmarcInfo {
 export interface DnsblCheck {
   list: string;
   target: 'domain' | 'mail_ip';
-  /** IP del servidor de correo (infraestructura pública) o el dominio. */
+  /** IP del servidor de correo (infraestructura pública), su nombre si no tiene IPv4, o el dominio. */
   subject: string;
   /** null = no se pudo determinar (error del resolvedor o acceso denegado por la lista). */
   listed: boolean | null;
@@ -47,13 +48,23 @@ export interface DnsblCheck {
 export interface SensorAData {
   mx: { hosts: string[]; nullMx: boolean; lookupFailed: boolean };
   spf: SpfInfo;
-  dmarc: DmarcInfo;
+  /** inheritedFrom: dominio principal del que un subdominio hereda la política, o null si es propia. */
+  dmarc: DmarcInfo & { inheritedFrom: string | null };
   spoofing: SpoofingStatus;
   blacklist: { status: BlacklistStatus; checks: DnsblCheck[] };
 }
 
 export const DOMAIN_BLOCKLISTS = ['dbl.spamhaus.org', 'multi.surbl.org'] as const;
 export const IP_BLOCKLISTS = ['zen.spamhaus.org'] as const;
+/**
+ * Nombre de prueba que cada lista responde siempre como "listado". Si no lo hace, el resolvedor
+ * no llega a la lista (p. ej. 8.8.8.8 devuelve NXDOMAIN) y un "no listado" no significa nada.
+ */
+export const DNSBL_TEST_POINTS: Record<string, string> = {
+  'zen.spamhaus.org': '2.0.0.127',
+  'dbl.spamhaus.org': 'dbltest.com',
+  'multi.surbl.org': 'test.surbl.org',
+};
 const MAX_MX_HOSTS = 5;
 const MAX_MAIL_IPS = 8;
 
@@ -151,9 +162,23 @@ async function queryDnsbl(dns: MefDns, list: string, name: string): Promise<bool
   }
 }
 
-async function collectMailIps(dns: MefDns, hosts: string[]): Promise<string[]> {
-  const lists = await Promise.all(hosts.slice(0, MAX_MX_HOSTS).map((h) => dns.resolve4(h).catch(() => [] as string[])));
-  return [...new Set(lists.flat())].filter((ip) => !isBlockedIp(ip)).slice(0, MAX_MAIL_IPS);
+async function collectMailIps(dns: MefDns, hosts: string[]): Promise<{ ips: string[]; unresolved: string[] }> {
+  const lists = await Promise.all(
+    hosts.slice(0, MAX_MX_HOSTS).map(async (host) => ({ host, ips: await dns.resolve4(host).catch(() => [] as string[]) })),
+  );
+  const ips = [...new Set(lists.flatMap((l) => l.ips))].filter((ip) => !isBlockedIp(ip)).slice(0, MAX_MAIL_IPS);
+  return { ips, unresolved: lists.filter((l) => l.ips.length === 0).map((l) => l.host) };
+}
+
+/** Descarta los "no listado" de las listas que no reconocen su propio punto de prueba. */
+async function discardUnreachableLists(dns: MefDns, checks: DnsblCheck[]): Promise<DnsblCheck[]> {
+  const lists = [...new Set(checks.map((c) => c.list))];
+  const reachable = new Map(
+    await Promise.all(
+      lists.map(async (l) => [l, (await queryDnsbl(dns, l, `${DNSBL_TEST_POINTS[l]}.${l}`)) === true] as const),
+    ),
+  );
+  return checks.map((c) => (c.listed === false && !reachable.get(c.list) ? { ...c, listed: null } : c));
 }
 
 // ---------- sensor ----------
@@ -170,6 +195,18 @@ async function txtOrEmpty(dns: MefDns, name: string): Promise<{ txt: string[]; f
 
 function finding(code: string, risk: RiskLevel, evidence: string[]): Finding {
   return { code: `a.${code}`, risk, evidence, whyItMattersKey: `mef.why.a.${code}` };
+}
+
+/** Política DMARC propia o, si un subdominio no publica ninguna, la que hereda del dominio principal. */
+async function effectiveDmarc(domain: string, own: string[], dns: MefDns): Promise<SensorAData['dmarc']> {
+  const dmarc = parseDmarc(own);
+  const parent = registrableDomain(domain);
+  if (dmarc.recordCount > 0 || parent === domain) return { ...dmarc, inheritedFrom: null };
+  const res = await txtOrEmpty(dns, `_dmarc.${parent}`);
+  if (res.failed) throw new Error('dns_lookup_failed');
+  const inherited = parseDmarc(res.txt);
+  if (!inherited.present) return { ...dmarc, inheritedFrom: null };
+  return { ...inherited, policy: inherited.subdomainPolicy, inheritedFrom: parent };
 }
 
 export async function analyzeDomainMail(domain: string, dns: MefDns): Promise<SensorOutput<SensorAData>> {
@@ -192,12 +229,12 @@ export async function analyzeDomainMail(domain: string, dns: MefDns): Promise<Se
   const hosts = nullMx ? [] : sortedMx.map((m) => m.exchange.toLowerCase().replace(/\.$/, '')).filter(Boolean);
 
   const spf = parseSpf(rootTxt.txt);
-  const dmarc = parseDmarc(dmarcTxt.txt);
+  const dmarc = await effectiveDmarc(domain, dmarcTxt.txt, dns);
   const spoofing = classifySpoofing(spf, dmarc);
 
   // Listas negras: dominio + IPs públicas de los MX.
-  const mailIps = await collectMailIps(dns, hosts);
-  const checks: DnsblCheck[] = await Promise.all([
+  const { ips: mailIps, unresolved } = await collectMailIps(dns, hosts);
+  const rawChecks: DnsblCheck[] = await Promise.all([
     ...DOMAIN_BLOCKLISTS.map(async (list) => ({
       list,
       target: 'domain' as const,
@@ -213,6 +250,11 @@ export async function analyzeDomainMail(domain: string, dns: MefDns): Promise<Se
       })),
     ),
   ]);
+  // Servidores de correo sin IPv4 (solo IPv6 o sin resolver): no se comprobó su reputación.
+  for (const host of unresolved) {
+    for (const list of IP_BLOCKLISTS) rawChecks.push({ list, target: 'mail_ip', subject: host, listed: null });
+  }
+  const checks = await discardUnreachableLists(dns, rawChecks);
   const blacklistStatus: BlacklistStatus = checks.some((c) => c.listed === true)
     ? 'listado'
     : checks.every((c) => c.listed === false)
@@ -226,7 +268,9 @@ export async function analyzeDomainMail(domain: string, dns: MefDns): Promise<Se
       dmarc.recordCount > 1 ? `_dmarc.${domain}: ${dmarc.recordCount} registros DMARC` : `_dmarc.${domain}: sin política DMARC válida`,
     ]));
   } else {
-    if (dmarc.policy === 'none') findings.push(finding('dmarc.monitor_only', 'medium', ['p=none']));
+    if (dmarc.policy === 'none') findings.push(finding('dmarc.monitor_only', 'medium', [
+      dmarc.inheritedFrom ? `política none heredada de _dmarc.${dmarc.inheritedFrom}` : 'p=none',
+    ]));
     if (dmarc.policy !== 'none' && dmarc.pct < 100) findings.push(finding('dmarc.partial_pct', 'medium', [`pct=${dmarc.pct}`]));
     if (dmarc.policy !== 'none' && dmarc.subdomainPolicy === 'none') findings.push(finding('dmarc.subdomains_unprotected', 'medium', ['sp=none']));
   }
