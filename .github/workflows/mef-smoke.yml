@@ -1,0 +1,70 @@
+name: MEF smoke
+
+# El registro y el resumen son públicos: el script solo imprime estados, conteos y códigos.
+on:
+  workflow_dispatch:
+    inputs:
+      domains:
+        description: Dominios separados por espacios (vacío = premoscorp.com google.com github.com)
+        required: false
+        default: ''
+  # GitHub solo permite el lanzamiento manual cuando este archivo está en la rama por defecto.
+  # Este disparador deja probar los cambios al MEF desde su propio PR.
+  pull_request:
+    paths:
+      - src/lib/mef/**
+      - scripts/**
+      - package-lock.json
+      - .github/workflows/mef-smoke.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mef-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Matriz (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  smoke:
+    name: En vivo (DNS ${{ matrix.resolver.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        resolver:
+          - { name: del sistema, servers: '' }
+          - { name: Quad9, servers: '9.9.9.9' }
+          - { name: Google, servers: '8.8.8.8' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run mef:smoke
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MEF_DNS_SERVERS: ${{ matrix.resolver.servers }}
+          # El Sensor D no usa este resolvedor: con una corrida basta, y tres agotan el límite de GitHub.
+          MEF_SMOKE_SKIP_GITHUB: ${{ matrix.resolver.servers && '1' || '' }}
+          MEF_SMOKE_DOMAINS: ${{ inputs.domains }}

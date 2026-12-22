@@ -10,10 +10,13 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
+    "mef:smoke": "tsx scripts/mef-smoke.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
