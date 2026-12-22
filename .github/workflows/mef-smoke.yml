@@ -49,7 +49,6 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 1 # comparten el límite de búsquedas de GitHub
       matrix:
         resolver:
           - { name: del sistema, servers: '' }
@@ -66,4 +65,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MEF_DNS_SERVERS: ${{ matrix.resolver.servers }}
+          # El Sensor D no usa este resolvedor: con una corrida basta, y tres agotan el límite de GitHub.
+          MEF_SMOKE_SKIP_GITHUB: ${{ matrix.resolver.servers && '1' || '' }}
           MEF_SMOKE_DOMAINS: ${{ inputs.domains }}

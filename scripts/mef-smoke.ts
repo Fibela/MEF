@@ -4,6 +4,7 @@
  * Variables opcionales:
  *  - MEF_SMOKE_DOMAINS: dominios separados por comas o espacios.
  *  - MEF_DNS_SERVERS:   resolvedores separados por comas (por defecto, los del sistema).
+ *  - MEF_SMOKE_SKIP_GITHUB: 1 para omitir el Sensor D (repetirlo agota el límite secundario de GitHub).
  *  - GITHUB_TOKEN:      sube el límite de búsquedas del Sensor D.
  */
 import { appendFileSync } from 'node:fs';
@@ -21,7 +22,8 @@ const domains = (requested.length ? requested : DEFAULT_DOMAINS).map((input) => 
 });
 const servers = split(process.env.MEF_DNS_SERVERS);
 const dnsOnly = [createSensorA({ dnsServers: servers }), createSensorB({ dnsServers: servers })] as Sensor[];
-const all = [...dnsOnly, createSensorD() as Sensor];
+const withGitHub = process.env.MEF_SMOKE_SKIP_GITHUB !== '1';
+const all = withGitHub ? [...dnsOnly, createSensorD() as Sensor] : dnsOnly;
 
 async function check(label: string, sensors: Sensor[], domain: string, expectNotFound = false): Promise<SmokeCase> {
   const scan = await runSensors(sensors, domain, 'public_passive');
@@ -33,7 +35,7 @@ const cases: SmokeCase[] = [];
 for (const d of domains) cases.push(await check(d, all, d));
 cases.push(await check(`www.${domains[0]}`, dnsOnly, `www.${domains[0]}`));
 cases.push(await check('dominio inexistente', dnsOnly.slice(0, 1), `mef-smoke-${Date.now().toString(36)}.com`, true));
-if (process.env.GITHUB_TOKEN) {
+if (withGitHub && process.env.GITHUB_TOKEN) {
   cases.push(await check(`${domains[0]} (GitHub sin token)`, [createSensorD({ token: '' }) as Sensor], domains[0]!));
 }
 
