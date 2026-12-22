@@ -10,7 +10,7 @@ import { memoryStore } from './memoryStore';
 
 const D = 'empresa.com';
 
-/** Formas tomadas de los clientes publicados de cada API, con PII añadida a propósito. */
+/** Formas contrastadas con las API reales el 22 dic 2026, con PII añadida a propósito. */
 const breach = (o: Record<string, unknown> = {}) => ({
   breachID: 'Empresa', breachedDate: '2021-10-04T00:00:00+00:00', addedDate: '2022-01-01T00:00:00+00:00', domain: D,
   exposedData: ['Email addresses', 'Names'], exposedRecords: 153_000_000, exposureDescription: 'Lista de ana@empresa.com con clave Secreta123',
@@ -82,7 +82,7 @@ describe('peticiones', () => {
     }
   });
 
-  it('no consulta Hudson Rock para un subdominio: podría devolver datos del dominio principal', async () => {
+  it('no consulta Hudson Rock para un subdominio: su respuesta no dice a qué dominio corresponde', async () => {
     const f = api();
     const out = await query(f, `app.${D}`);
     expect(f.mock.calls.map(([u]) => new URL(u).hostname)).toEqual(['api.xposedornot.com']);
@@ -183,6 +183,7 @@ describe('sanitización de PII', () => {
 describe('fallos de las fuentes', () => {
   it.each<[string, Reply, string]>([
     ['429', { status: 429 }, 'rate_limited'],
+    ['404', { status: 404, body: { detail: 'Not Found' } }, 'unavailable'],
     ['503', { status: 503, body: { detail: 'interno' } }, 'unavailable'],
     ['red caída', new TypeError('fetch failed secreto'), 'unavailable'],
     ['HTML', { raw: '<html>' }, 'bad_response'],
@@ -201,13 +202,10 @@ describe('fallos de las fuentes', () => {
   it.each([-1, 1.5, '3', null])('conteo de Hudson Rock no válido (%j) → bad_response, nunca un cero falso', async (employees) =>
     expect((await query(api({ h: { body: hudson({ employees }) } }))).data.sources.hudsonrock).toBe('bad_response'));
 
-  it('XposedOrNot: 404 con su cuerpo de "sin datos" cuenta como cero; cualquier otro 404, no', async () => {
-    expect((await query(api({ x: { status: 404, body: { Error: 'Not found' } } }))).data.breaches).toEqual({ count: 0, items: [], unnamed: 0 });
-    expect((await query(api({ x: { status: 404, body: { detail: 'Not Found' } } }))).data.sources.xposedornot).toBe('unavailable');
+  it('XposedOrNot sin brechas (respuesta real) → cero', async () => {
+    const body = { status: 'Not Found', message: 'No breaches found for the provided criteria', exposedBreaches: null };
+    expect((await query(api({ x: { body } }))).data.breaches).toEqual({ count: 0, items: [], unnamed: 0 });
   });
-
-  it('XposedOrNot: exposedBreaches null cuenta como cero', async () =>
-    expect((await query(api({ x: { body: { status: 'success', exposedBreaches: null } } }))).data.breaches!.count).toBe(0));
 
   it('si fallan las dos → error público, sin verde falso', async () => {
     vi.stubEnv('MEF_ENABLE_EXTERNAL_BREACHES', 'true');
