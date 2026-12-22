@@ -3,15 +3,19 @@
  *
  * Genera de forma determinista entre 15 y 25 variantes del dominio (omisión de letra,
  * intercambio de caracteres adyacentes, homóglifos ASCII básicos y TLDs alternativos) y
- * resuelve A y MX de cada una en paralelo. Solo hace consultas DNS: nunca abre conexiones
+ * resuelve A, AAAA y MX de cada una en paralelo. Solo hace consultas DNS: nunca abre conexiones
  * HTTP hacia las variantes, así que no hay superficie SSRF.
  *
  * Salida: qué variantes están activas y cuáles pueden recibir/enviar correo.
  * No devuelve IPs ni pasos de remediación.
  */
 import { createSystemDns, isNoData, type MefDns } from '../dns';
+import { registrableDomain, splitDomain } from '../domain';
 import { maxRisk } from '../risk';
+import { isSharedProviderIp, isSharedProviderMx } from '../sharedProviders';
 import type { Finding, RiskLevel, Sensor, SensorOutput } from '../types';
+
+export { splitDomain };
 
 export type VariantTechnique = 'omission' | 'transposition' | 'homoglyph' | 'tld' | 'repetition' | 'hyphenation';
 
@@ -21,13 +25,19 @@ export interface Variant {
 }
 
 export interface VariantCheck extends Variant {
-  /** Tiene registros A o MX. */
+  /** Tiene registros A, AAAA o MX. */
   active: boolean;
   hasA: boolean;
+  hasAaaa: boolean;
   /** Tiene MX utilizable (no MX nulo): puede recibir correo y suele usarse para phishing. */
   hasMx: boolean;
-  /** Comparte IPs o servidores MX con el dominio objetivo: probablemente es del mismo titular. */
+  /** Comparte IPs o servidores MX propios con el dominio objetivo: probablemente es del mismo titular. */
   sharesInfrastructure: boolean;
+  /**
+   * Solo coincide en un proveedor que usan muchos clientes (Google Workspace, Cloudflare, Vercel…),
+   * sin correo en otro lado. No prueba ni descarta que sea del mismo titular.
+   */
+  sharesProviderOnly: boolean;
   /** Alguna consulta falló (timeout/SERVFAIL): el resultado de esta variante no es concluyente. */
   lookupFailed: boolean;
 }
@@ -38,6 +48,7 @@ export interface SensorBData {
   activeCount: number;
   mailCapableCount: number;
   sharedInfrastructureCount: number;
+  sharedProviderCount: number;
   failedCount: number;
 }
 
@@ -48,12 +59,6 @@ export const ALT_TLDS = ['com', 'com.mx', 'mx', 'net'] as const;
 /** TLDs de relleno, solo para nombres cortos que no alcanzan el mínimo con las otras técnicas. */
 export const FILLER_TLDS = ['org', 'co', 'info', 'io', 'biz', 'app'] as const;
 
-/** Sufijos de dos niveles más comunes; sin depender de la Public Suffix List completa. */
-const TWO_LEVEL_SUFFIXES = new Set([
-  'com.mx', 'org.mx', 'net.mx', 'edu.mx', 'gob.mx',
-  'co.uk', 'org.uk', 'com.br', 'com.ar', 'com.co', 'com.pe', 'com.es', 'co.jp', 'com.au',
-]);
-
 /** Homóglifos ASCII básicos (secuencia original → sustituto visualmente similar). */
 const HOMOGLYPHS: Array<[string, string]> = [
   ['o', '0'], ['0', 'o'], ['l', '1'], ['i', '1'], ['1', 'l'], ['i', 'l'], ['l', 'i'],
@@ -62,17 +67,6 @@ const HOMOGLYPHS: Array<[string, string]> = [
 ];
 
 const LABEL_RE = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
-
-/** Separa "empresa.com.mx" en { label: "empresa", suffix: "com.mx", prefix: "" }. */
-export function splitDomain(domain: string): { prefix: string; label: string; suffix: string } {
-  const parts = domain.split('.');
-  const last2 = parts.slice(-2).join('.');
-  const suffixLen = parts.length >= 3 && TWO_LEVEL_SUFFIXES.has(last2) ? 2 : 1;
-  const suffix = parts.slice(-suffixLen).join('.');
-  const label = parts[parts.length - suffixLen - 1] ?? '';
-  const prefix = parts.slice(0, parts.length - suffixLen - 1).join('.');
-  return { prefix, label, suffix };
-}
 
 function uniqueBy<T>(items: T[], key: (t: T) => string): T[] {
   const seen = new Set<string>();
@@ -88,11 +82,12 @@ function roundRobin<T>(lists: T[][]): T[] {
 
 /**
  * Genera variantes deterministas del dominio. Para dominios cuyo nombre es punycode (IDN)
- * solo se varía el TLD: mutar "xn--..." produce nombres sin sentido.
+ * solo se varía el TLD: mutar "xn--..." produce nombres sin sentido. De un subdominio se varía el
+ * dominio registrable, que es lo que un atacante puede registrar.
  */
 export function generateVariants(domain: string, max = MAX_VARIANTS): Variant[] {
-  const { prefix, label, suffix } = splitDomain(domain);
-  const build = (l: string, s = suffix) => [prefix, l, s].filter(Boolean).join('.');
+  const { label, suffix } = splitDomain(domain);
+  const build = (l: string, s = suffix) => `${l}.${s}`;
   const isIdn = label.startsWith('xn--');
 
   const tld: Variant[] = ALT_TLDS.filter((t) => t !== suffix).map((t) => ({ domain: build(label, t), technique: 'tld' }));
@@ -164,20 +159,29 @@ async function checkVariant(
   v: Variant,
   target: { ips: Set<string>; mx: Set<string> },
 ): Promise<VariantCheck> {
-  const [a, mx] = await Promise.all([lookup(dns.resolve4(v.domain)), lookup(dns.resolveMx(v.domain))]);
-  const ips = a.value ?? [];
+  const [a, aaaa, mx] = await Promise.all([
+    lookup(dns.resolve4(v.domain)),
+    lookup(dns.resolve6(v.domain)),
+    lookup(dns.resolveMx(v.domain)),
+  ]);
+  const ips = [...(a.value ?? []), ...(aaaa.value ?? [])];
   const mxHosts = usableMx(mx.value);
-  const hasA = ips.length > 0;
   const hasMx = mxHosts.length > 0;
+  const sharedIps = ips.filter((ip) => target.ips.has(ip));
+  const sharedMx = mxHosts.filter((h) => target.mx.has(h));
   const sharesInfrastructure =
-    ips.some((ip) => target.ips.has(ip)) || mxHosts.some((h) => target.mx.has(h));
+    sharedIps.some((ip) => !isSharedProviderIp(ip)) || sharedMx.some((h) => !isSharedProviderMx(h));
+  const sharesProviderOnly =
+    !sharesInfrastructure && sharedIps.length + sharedMx.length > 0 && sharedMx.length === mxHosts.length;
   return {
     ...v,
-    active: hasA || hasMx,
-    hasA,
+    active: ips.length > 0 || hasMx,
+    hasA: (a.value ?? []).length > 0,
+    hasAaaa: (aaaa.value ?? []).length > 0,
     hasMx,
     sharesInfrastructure,
-    lookupFailed: a.failed || mx.failed,
+    sharesProviderOnly,
+    lookupFailed: a.failed || aaaa.failed || mx.failed,
   };
 }
 
@@ -189,17 +193,24 @@ export async function analyzeTyposquatting(domain: string, dns: MefDns): Promise
   const variants = generateVariants(domain);
 
   // Infraestructura del dominio objetivo, para no alarmar por variantes del mismo titular.
-  const [targetA, targetMx] = await Promise.all([lookup(dns.resolve4(domain)), lookup(dns.resolveMx(domain))]);
-  const target = { ips: new Set(targetA.value ?? []), mx: new Set(usableMx(targetMx.value)) };
+  // De un subdominio cuenta también la del dominio principal, que es donde suele estar el correo.
+  const own = await Promise.all(
+    [...new Set([domain, registrableDomain(domain)])].map(async (d) => {
+      const [a, aaaa, mx] = await Promise.all([lookup(dns.resolve4(d)), lookup(dns.resolve6(d)), lookup(dns.resolveMx(d))]);
+      return { ips: [...(a.value ?? []), ...(aaaa.value ?? [])], mx: usableMx(mx.value) };
+    }),
+  );
+  const target = { ips: new Set(own.flatMap((o) => o.ips)), mx: new Set(own.flatMap((o) => o.mx)) };
 
   const checked = await Promise.all(variants.map((v) => checkVariant(dns, v, target)));
   const failedCount = checked.filter((c) => c.lookupFailed).length;
   // Si el DNS no respondió para ninguna variante, no hay conclusión fiable.
   if (checked.length > 0 && failedCount === checked.length) throw new Error('dns_lookup_failed');
 
-  const foreign = checked.filter((c) => c.active && !c.sharesInfrastructure);
+  const foreign = checked.filter((c) => c.active && !c.sharesInfrastructure && !c.sharesProviderOnly);
   const mailCapable = foreign.filter((c) => c.hasMx);
   const webOnly = foreign.filter((c) => !c.hasMx);
+  const sameProvider = checked.filter((c) => c.sharesProviderOnly);
   const shared = checked.filter((c) => c.active && c.sharesInfrastructure);
 
   const findings: Finding[] = [];
@@ -208,6 +219,9 @@ export async function analyzeTyposquatting(domain: string, dns: MefDns): Promise
   }
   if (webOnly.length) {
     findings.push(finding('lookalike.active', 'medium', webOnly.map((c) => `${c.domain} (${c.technique}): resuelve`)));
+  }
+  if (sameProvider.length) {
+    findings.push(finding('lookalike.shared_provider', 'medium', sameProvider.map((c) => `${c.domain} (${c.technique}): usa el mismo proveedor compartido, titular sin confirmar`)));
   }
   if (shared.length) {
     findings.push(finding('lookalike.same_owner', 'low', shared.map((c) => `${c.domain}: comparte infraestructura con ${domain}`)));
@@ -225,6 +239,7 @@ export async function analyzeTyposquatting(domain: string, dns: MefDns): Promise
       activeCount: checked.filter((c) => c.active).length,
       mailCapableCount: mailCapable.length,
       sharedInfrastructureCount: shared.length,
+      sharedProviderCount: sameProvider.length,
       failedCount,
     },
   };

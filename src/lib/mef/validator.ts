@@ -83,6 +83,9 @@ function isBlockedV6(ip: string): boolean {
       return isBlockedV4(`${g >> 8}.${g & 0xff}.${h >> 8}.${h & 0xff}`);
     }
   }
+  if (a === 0x64 && b === 0xff9b && c === 1) return true; // NAT64 de uso local 64:ff9b:1::/48
+  if (a === 0x2002) return true; // 6to4: encapsula una IPv4 arbitraria, incluso privada
+  if (a === 0x2001 && b === 0) return true; // Teredo: ídem
   if (a === 0x64 && b === 0xff9b) return isBlockedV4(`${g >> 8}.${g & 0xff}.${h >> 8}.${h & 0xff}`); // NAT64
   if ((a & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
   if ((a & 0xffc0) === 0xfe80) return true; // link-local fe80::/10

@@ -47,8 +47,8 @@ describe('generateVariants', () => {
     expect(doms.some((d) => d.endsWith('.com.com.mx'))).toBe(false);
   });
 
-  it('conserva subdominios', () =>
-    expect(generateVariants('mail.empresa.com.mx').every((x) => x.domain.startsWith('mail.'))).toBe(true));
+  it('con un subdominio varía el dominio registrable, que es lo que registra un atacante', () =>
+    expect(generateVariants('mail.empresa.com.mx')).toEqual(generateVariants('empresa.com.mx')));
 
   it('IDN (punycode): solo variantes de TLD', () => {
     const v = generateVariants('xn--espaol-zwa.com');
