@@ -107,6 +107,7 @@ function dataTypes(v: unknown): BreachDataType[] {
 }
 
 function parseBreaches(body: unknown, domain: string): NonNullable<SensorEData['breaches']> {
+  // Sin brechas, XposedOrNot responde 200 con exposedBreaches: null.
   if (!isObject(body) || !('exposedBreaches' in body)) throw new SourceError('bad_response');
   const list = body.exposedBreaches ?? [];
   if (!Array.isArray(list) || !list.every((b) => isObject(b) && typeof b.domain === 'string')) throw new SourceError('bad_response');
@@ -173,7 +174,7 @@ export async function queryBreachSources(
   const doFetch: FetchLike = opts.fetch ?? ((url, init) => fetch(url, init));
   const limit = AbortSignal.any([signal, AbortSignal.timeout(opts.sourceTimeoutMs ?? SOURCE_TIMEOUT_MS)]);
 
-  async function ask<T>(url: string, parse: (body: unknown) => T, notFound?: (body: unknown) => T): Promise<{ status: SourceStatus; value: T | null }> {
+  async function ask<T>(url: string, parse: (body: unknown) => T): Promise<{ status: SourceStatus; value: T | null }> {
     try {
       const res = await doFetch(`${url}?${new URLSearchParams({ domain })}`, {
         method: 'GET',
@@ -182,7 +183,6 @@ export async function queryBreachSources(
         signal: limit,
       });
       if (res.status === 429) throw new SourceError('rate_limited');
-      if (res.status === 404 && notFound) return { status: 'ok', value: notFound(await readJson(res)) };
       if (!res.ok) throw new SourceError('unavailable');
       return { status: 'ok', value: parse(await readJson(res)) };
     } catch (err) {
@@ -191,16 +191,11 @@ export async function queryBreachSources(
     }
   }
 
-  // XposedOrNot responde 404 con { "Error": ... } cuando no hay datos; otro 404 es una ruta que ya no existe.
-  const noBreaches = (body: unknown) => {
-    if (!isObject(body) || !('Error' in body)) throw new SourceError('unavailable');
-    return { count: 0, items: [], unnamed: 0 };
-  };
-  // La respuesta de Hudson Rock no dice a qué dominio corresponde. Verificar un subdominio no da derecho
-  // a ver datos del dominio principal, así que solo se consulta para este último.
+  // Hudson Rock no dice a qué dominio corresponde su respuesta. Para un subdominio, un cero podría ser
+  // falso y un dato podría ser del dominio principal, que no está verificado: solo se consulta este último.
   const isRoot = registrableDomain(domain) === domain;
   const [xon, hudson] = await Promise.all([
-    ask(XPOSEDORNOT_URL, (body) => parseBreaches(body, domain), noBreaches),
+    ask(XPOSEDORNOT_URL, (body) => parseBreaches(body, domain)),
     isRoot ? ask(HUDSON_ROCK_URL, parseInfostealers) : { status: 'not_queried' as const, value: null },
   ]);
   // Sin ninguna respuesta no hay conclusión posible: mejor un error que un "verde" falso.
