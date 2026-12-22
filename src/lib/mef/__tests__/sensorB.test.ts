@@ -61,6 +61,35 @@ describe('generateVariants', () => {
   });
 });
 
+describe('generateVariants con raíces de marca', () => {
+  it('con brandRoots [premos] aparecen premos.org y premos.dev, y no desplazan a ninguna variante', () => {
+    const v = generateVariants(D, MAX_VARIANTS, { brandRoots: ['premos'] });
+    const doms = v.map((x) => x.domain);
+    expect(doms).toEqual(expect.arrayContaining(['premos.org', 'premos.dev', 'premos.com', 'premos.mx', 'premos.com.mx']));
+    expect(doms).toEqual(expect.arrayContaining(generateVariants(D).map((x) => x.domain)));
+    expect(v.find((x) => x.domain === 'premos.org')!.technique).toBe('brand_root');
+  });
+
+  it('sin brandRoots el resultado es el de siempre', () => {
+    expect(generateVariants(D)).toHaveLength(25);
+    expect(generateVariants(D, MAX_VARIANTS, { brandRoots: [] })).toEqual(generateVariants(D));
+    expect(generateVariants(D).map((x) => x.domain)).not.toContain('premos.org');
+  });
+
+  it('descarta raíces inválidas y no repite el dominio objetivo', () => {
+    const doms = generateVariants(D, MAX_VARIANTS, { brandRoots: ['premoscorp', '-malo-', 'con espacio', 'a.b'] }).map((x) => x.domain);
+    expect(doms).not.toContain(D);
+    expect(new Set(doms).size).toBe(doms.length);
+    expect(doms.some((d) => /malo|espacio|a\.b\./.test(d))).toBe(false);
+  });
+
+  it('el sensor consulta las raíces de marca que recibe', async () => {
+    const dns = fakeDns({ mx: { 'premos.org': [{ exchange: 'mx.malo.net', priority: 10 }] } });
+    const scan = await runSensors([createSensorB({ dns, brandRoots: ['premos'] })], D, 'public_passive');
+    expect(scan.results[0]).toMatchObject({ status: 'ok', risk: 'high' });
+  });
+});
+
 describe('analyzeTyposquatting', () => {
   it('sin variantes activas → low y sin hallazgos', async () => {
     const out = await analyzeTyposquatting(D, fakeDns({ a: { [D]: ['198.51.99.1'] } }));

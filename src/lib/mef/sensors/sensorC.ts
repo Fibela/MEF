@@ -49,9 +49,21 @@ const textFile = (test: (s: string) => boolean) => (body: Buffer, contentType: s
   return !WRONG_TEXT_TYPE.test(contentType) && !looksLikeHtml(s) && test(s);
 };
 
+/**
+ * Con la primera clave en mayúsculas basta esa línea. En minúscula `clave=valor` también lo cumplen el
+ * JavaScript y las consultas de URL, así que se exige que todas las líneas completas tengan esa forma.
+ */
+const ENV_LINE = /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]+=(?:"[^"]*"|'[^']*'|[^\s;(){}<>]*)(?:\s+#.*)?$/;
+const QUERY_STRING = /^\w+=[^:/]*&\w+=/;
 const isEnv = textFile((s) => {
-  const first = s.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-  return first !== undefined && /^(?:export\s+)?[A-Z_][A-Z0-9_]+\s*=/.test(first);
+  const lines = s.split(/\r?\n/);
+  // Un cuerpo de 512 bytes viene cortado: su última línea puede estar incompleta.
+  if (Buffer.byteLength(s) >= 500 && lines.length > 1) lines.pop();
+  const pairs = lines.map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const first = pairs[0];
+  if (first === undefined) return false;
+  if (/^(?:export\s+)?[A-Z_][A-Z0-9_]+\s*=/.test(first)) return true;
+  return pairs.every((l) => ENV_LINE.test(l) && !QUERY_STRING.test(l));
 });
 const isGitHead = textFile((s) => /^ref: refs\/heads\/\S/.test(s) || /^(?:[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(s));
 const isSqlDump = textFile(
