@@ -18,7 +18,10 @@ Todos son pasivos salvo el Sensor C. Los sensores C y E solo corren en dominios 
 - `src/lib/mef/sensors/sensorE.ts` — Sensor E: brechas externas (XposedOrNot y Hudson Rock). **Apagado por defecto**;
   exige `MEF_ENABLE_EXTERNAL_BREACHES=true` y `verified_full`. Solo nombres de brechas, años, categorías y conteos.
 - `src/lib/mef/scan.ts` — `runMefScan`: punto de entrada para la API. Decide el modo en el servidor.
-- `supabase/migrations/` — tabla `mef_domain_verifications` (RLS activo, sin acceso público).
+- `src/lib/mef/report.ts` — informe para el navegador y la caché. Lista blanca: no pasan IPs, servidores de correo ni evidencia en texto.
+- `src/lib/mef/server/` — API (`scan`, `challenge`, `verify`) como funciones `Request → Response`, con caché de 24 h y límite por IP.
+- `supabase/migrations/` — `mef_domain_verifications`, `mef_scans`, `mef_rate_limits` y la función `mef_consume_rate_limit`
+  (RLS activo, sin acceso público).
 
 ## Verificación de dominio
 
@@ -30,6 +33,28 @@ Todos son pasivos salvo el Sensor C. Los sensores C y E solo corren en dominios 
 El TXT es público, así que no basta para saber quién pide el escaneo: la llave evita que un tercero vea los
 archivos expuestos de un dominio ajeno ya verificado. El TXT se consulta en cada escaneo; retirarlo revoca el permiso.
 La API debe usar siempre `runMefScan`: `runSensors` no comprueba la autorización.
+
+## API y sitio
+
+La página vive en el repositorio del sitio, con su diseño y sus idiomas. De aquí sale el motor en un solo archivo:
+
+```bash
+npm run build:site -- <ruta del sitio>/server/mef/engine.js
+```
+
+El sitio llama a `createMefHandlers({ supabase, env, hashClient })` y publica tres rutas POST con JSON:
+
+| Ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `scan` | `{ domain, accessKey? }` | `MefReport` |
+| `challenge` | `{ domain }` | registro TXT y llave de acceso (única vez que aparece) |
+| `verify` | `{ domain, accessKey }` | `{ status, expiresAt? }` |
+
+- 5 escaneos por IP cada 15 minutos y 10 comprobaciones de TXT. La caché no cuenta. Si el contador falla, no se escanea (503).
+- La IP se guarda como hash con secreto y caduca en 15 minutos. Se lee de `x-real-ip` o `x-forwarded-for`: el servidor que
+  aloja la API tiene que sobrescribir esas cabeceras (Vercel lo hace).
+- Un resultado `verified_full` en caché solo se entrega con la llave. Los resultados incompletos no se guardan.
+- "www." se quita antes de escanear y de verificar.
 
 ## Fuentes externas de brechas (Sensor E)
 

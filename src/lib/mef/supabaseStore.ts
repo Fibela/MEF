@@ -2,15 +2,11 @@
  * VerificationStore sobre la API REST de Supabase, sin dependencias.
  * Solo para el servidor: la llave de servicio nunca debe llegar al navegador.
  */
-import type { FetchLike } from './sensors/sensorD';
+import { createSupabaseCall } from './supabaseRest';
+import type { SupabaseOptions } from './supabaseRest';
 import type { VerificationStore } from './verification';
 
-export interface SupabaseStoreOptions {
-  url: string;
-  serviceKey: string;
-  fetch?: FetchLike;
-  timeoutMs?: number;
-}
+export type SupabaseStoreOptions = SupabaseOptions;
 
 interface Row {
   domain: string;
@@ -20,27 +16,13 @@ interface Row {
 }
 
 export function createSupabaseVerificationStore(opts: SupabaseStoreOptions): VerificationStore {
-  const doFetch: FetchLike = opts.fetch ?? ((url, init) => fetch(url, init));
-  const endpoint = `${opts.url.replace(/\/+$/, '')}/rest/v1/mef_domain_verifications`;
-
-  async function call(query: Record<string, string>, init: RequestInit): Promise<Response> {
-    let res: Response;
-    try {
-      res = await doFetch(`${endpoint}?${new URLSearchParams(query)}`, {
-        ...init,
-        headers: { ...init.headers, apikey: opts.serviceKey, Authorization: `Bearer ${opts.serviceKey}` },
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 5_000),
-      });
-    } catch {
-      throw new Error('verification_store_unavailable');
-    }
-    if (!res.ok) throw new Error('verification_store_unavailable');
-    return res;
-  }
+  const call = createSupabaseCall(opts, 'verification_store_unavailable');
+  const table = 'mef_domain_verifications';
 
   return {
     async get(domain) {
       const res = await call(
+        table,
         { select: 'domain,txt_token,verified_at,expires_at', domain: `eq.${domain}`, limit: '1' },
         { method: 'GET' },
       );
@@ -55,6 +37,7 @@ export function createSupabaseVerificationStore(opts: SupabaseStoreOptions): Ver
     },
     async save(row) {
       await call(
+        table,
         { on_conflict: 'domain' },
         {
           method: 'POST',

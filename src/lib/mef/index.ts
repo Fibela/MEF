@@ -17,3 +17,4 @@ export type { SensorEData, BreachDataType, BreachSource, KnownBreach, SourceStat
 export * from './verification';
 export * from './supabaseStore';
 export * from './scan';
+export * from './report';

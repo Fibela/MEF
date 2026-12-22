@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "mef:smoke": "tsx scripts/mef-smoke.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:site": "tsx scripts/build-site.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
