@@ -82,8 +82,10 @@ export async function searchGitHubMentions(domain: string, opts: SearchOptions):
   // Errores genéricos: nunca se propaga el cuerpo de la respuesta ni el token.
   if (res.status === 403 || res.status === 429) {
     const remaining = res.headers.get('x-ratelimit-remaining');
-    // El límite secundario de GitHub responde 403 con retry-after.
-    const limited = res.status === 429 || remaining === '0' || res.headers.has('retry-after');
+    // El límite secundario de GitHub responde 403, a veces con retry-after y a veces solo con un aviso en el cuerpo.
+    const limited =
+      res.status === 429 || remaining === '0' || res.headers.has('retry-after') ||
+      /rate limit/i.test(await res.text().catch(() => ''));
     throw new Error(limited ? 'github_rate_limited' : 'github_forbidden');
   }
   if (res.status === 401) throw new Error('github_bad_token');

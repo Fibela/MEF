@@ -226,6 +226,11 @@ describe('GitHub (Sensor D)', () => {
     expect(JSON.stringify(r)).not.toContain('secreto');
   });
 
+  it('403 que solo avisa del límite secundario en el cuerpo → github_rate_limited', async () => {
+    const r = await scan(healthy(), { fetch: github(403, { message: 'You have exceeded a secondary rate limit. Please wait' }) });
+    expect(get(r, 'D')).toMatchObject({ status: 'error', error: 'github_rate_limited' });
+  });
+
   it.each([
     ['la conexión no responde', (_u: string, init: RequestInit) => new Promise<Response>((_, rej) =>
       init.signal!.addEventListener('abort', () => rej(new DOMException('x', 'AbortError'))))],
