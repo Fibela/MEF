@@ -10,3 +10,8 @@ export { sensorB, createSensorB, generateVariants } from './sensors/sensorB';
 export type { SensorBData, Variant, VariantCheck, VariantTechnique } from './sensors/sensorB';
 export { sensorD, createSensorD } from './sensors/sensorD';
 export type { SensorDData } from './sensors/sensorD';
+export { sensorC, createSensorC } from './sensors/sensorC';
+export type { SensorCData, ExposureCategory } from './sensors/sensorC';
+export * from './verification';
+export * from './supabaseStore';
+export * from './scan';
