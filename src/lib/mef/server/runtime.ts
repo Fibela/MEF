@@ -3,7 +3,8 @@
  *
  * Variables opcionales de env:
  *  - MEF_DNS_SERVERS: resolvedor propio, separado por comas (para las listas negras).
- *  - MEF_ENABLE_EXTERNAL_BREACHES: "true" enciende el Sensor E (requiere aprobación legal, ver README).
+ *  - MEF_ENABLE_EXTERNAL_BREACHES: "true" enciende XposedOrNot en el Sensor E (requiere aprobación legal, ver README).
+ *  - MEF_ENABLE_HUDSON_ROCK: "true" enciende Hudson Rock en el Sensor E (ídem).
  *  - GITHUB_TOKEN: sube el límite de búsquedas del Sensor D.
  */
 import { createSystemDns } from '../dns';
@@ -11,7 +12,7 @@ import { createSensorA } from '../sensors/sensorA';
 import { createSensorB } from '../sensors/sensorB';
 import { createSensorC } from '../sensors/sensorC';
 import { createSensorD } from '../sensors/sensorD';
-import { createSensorE } from '../sensors/sensorE';
+import { createSensorE, enabledBreachSources } from '../sensors/sensorE';
 import type { SupabaseOptions } from '../supabaseRest';
 import { createSupabaseVerificationStore } from '../supabaseStore';
 import type { Sensor } from '../types';
@@ -31,7 +32,7 @@ export function defaultSensors(env: Env): Sensor[] {
     createSensorA({ dnsServers }), createSensorB({ dnsServers }), createSensorC(), createSensorD({ token: env.GITHUB_TOKEN ?? '' }),
   ] as Sensor[];
   // Apagado no se lista: mostrarlo como "requiere verificación" sería una promesa falsa.
-  if (env.MEF_ENABLE_EXTERNAL_BREACHES === 'true') sensors.push(createSensorE() as Sensor);
+  if (enabledBreachSources(env).length > 0) sensors.push(createSensorE({ env }) as Sensor);
   return sensors;
 }
 

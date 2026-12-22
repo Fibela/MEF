@@ -122,7 +122,7 @@ const EXTRACTORS: Partial<Record<SensorId, Extractor>> = {
     facts: (data): Facts => {
       const { sources, breaches, infostealers } = data as SensorEData;
       return {
-        breaches: breaches?.count ?? 'unavailable',
+        ...(sources.xposedornot === 'not_queried' ? {} : { breaches: breaches?.count ?? 'unavailable' }),
         ...(sources.hudsonrock === 'not_queried'
           ? {}
           : { employees: infostealers?.employees ?? 'unavailable', users: infostealers?.users ?? 'unavailable' }),

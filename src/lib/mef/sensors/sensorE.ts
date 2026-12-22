@@ -1,7 +1,11 @@
 /**
  * Sensor E — Fuentes externas de brechas. Apagado por defecto.
  *
- * Solo corre si MEF_ENABLE_EXTERNAL_BREACHES es exactamente "true" Y el dominio está verificado (§5).
+ * Solo corre en dominios verificados (§5). Cada fuente tiene su interruptor, que debe valer exactamente
+ * "true"; una fuente apagada no recibe ninguna petición:
+ *  - MEF_ENABLE_EXTERNAL_BREACHES: XposedOrNot.
+ *  - MEF_ENABLE_HUDSON_ROCK: Hudson Rock.
+ *
  * A las fuentes solo se les envía el dominio, nunca correos ni usuarios:
  *  - XposedOrNot: brechas públicas del propio dominio (nombre, año y tipos de datos).
  *  - Hudson Rock: conteo de empleados y usuarios afectados por infostealers, y mes del último caso.
@@ -11,7 +15,7 @@
  * externo que sale es el nombre de la brecha, y solo si pasa `safeBreachName`.
  * No incluye pasos de remediación.
  *
- * Antes de encenderlo hay que aprobar las condiciones de uso de cada fuente (ver README).
+ * Antes de encender una fuente hay que aprobar sus condiciones de uso (ver README).
  */
 import { registrableDomain } from '../domain';
 import { maxRisk } from '../risk';
@@ -35,7 +39,7 @@ const SOURCE_TIMEOUT_MS = 7_000;
 const MAX_BODY_BYTES = 5_000_000;
 
 type SourceFailure = 'rate_limited' | 'unavailable' | 'bad_response';
-/** not_queried: no aplica a este dominio (Hudson Rock solo se consulta para el dominio principal). */
+/** not_queried: la fuente está apagada o no aplica a este dominio (Hudson Rock solo admite el principal). */
 export type SourceStatus = 'ok' | SourceFailure | 'not_queried';
 
 const DATA_TYPES = [
@@ -160,7 +164,21 @@ async function readJson(res: Response): Promise<unknown> {
   }
 }
 
+type Env = Record<string, string | undefined>;
+
+const SOURCE_SWITCH: Record<BreachSource, string> = {
+  xposedornot: 'MEF_ENABLE_EXTERNAL_BREACHES',
+  hudsonrock: 'MEF_ENABLE_HUDSON_ROCK',
+};
+
+/** Fuentes encendidas. Solo cuenta el valor exacto "true". */
+export function enabledBreachSources(env: Env = process.env): BreachSource[] {
+  return (Object.keys(SOURCE_SWITCH) as BreachSource[]).filter((s) => env[SOURCE_SWITCH[s]] === 'true');
+}
+
 export interface SensorEOptions {
+  /** De dónde se leen los interruptores, en cada escaneo. Por defecto, process.env. */
+  env?: Env;
   /** Inyecta fetch (tests). Por defecto, el fetch global de Node. */
   fetch?: FetchLike;
   sourceTimeoutMs?: number;
@@ -169,7 +187,8 @@ export interface SensorEOptions {
 export async function queryBreachSources(
   domain: string,
   signal: AbortSignal,
-  opts: SensorEOptions = {},
+  enabled: readonly BreachSource[],
+  opts: Omit<SensorEOptions, 'env'> = {},
 ): Promise<SensorOutput<SensorEData>> {
   const doFetch: FetchLike = opts.fetch ?? ((url, init) => fetch(url, init));
   const limit = AbortSignal.any([signal, AbortSignal.timeout(opts.sourceTimeoutMs ?? SOURCE_TIMEOUT_MS)]);
@@ -194,9 +213,10 @@ export async function queryBreachSources(
   // Hudson Rock no dice a qué dominio corresponde su respuesta. Para un subdominio, un cero podría ser
   // falso y un dato podría ser del dominio principal, que no está verificado: solo se consulta este último.
   const isRoot = registrableDomain(domain) === domain;
+  const notQueried = { status: 'not_queried' as const, value: null };
   const [xon, hudson] = await Promise.all([
-    ask(XPOSEDORNOT_URL, (body) => parseBreaches(body, domain)),
-    isRoot ? ask(HUDSON_ROCK_URL, parseInfostealers) : { status: 'not_queried' as const, value: null },
+    enabled.includes('xposedornot') ? ask(XPOSEDORNOT_URL, (body) => parseBreaches(body, domain)) : notQueried,
+    enabled.includes('hudsonrock') && isRoot ? ask(HUDSON_ROCK_URL, parseInfostealers) : notQueried,
   ]);
   // Sin ninguna respuesta no hay conclusión posible: mejor un error que un "verde" falso.
   if (xon.status !== 'ok' && hudson.status !== 'ok') throw new Error('breach_sources_unavailable');
@@ -206,7 +226,7 @@ export async function queryBreachSources(
     breaches: xon.value,
     infostealers: hudson.value,
   };
-  const findings = buildFindings(data);
+  const findings = buildFindings(data, enabled);
   return { risk: maxRisk(findings.map((f) => f.risk)), findings, data };
 }
 
@@ -214,7 +234,7 @@ function finding(code: string, risk: RiskLevel, evidence: string[]): Finding {
   return { code: `e.${code}`, risk, evidence, whyItMattersKey: `mef.why.e.${code}` };
 }
 
-function buildFindings({ sources, breaches, infostealers }: SensorEData): Finding[] {
+function buildFindings({ sources, breaches, infostealers }: SensorEData, enabled: readonly BreachSource[]): Finding[] {
   const findings: Finding[] = [];
   if (breaches && breaches.count > 0) {
     const evidence = breaches.items.map((b) => (b.year ? `${b.name} (${b.year})` : b.name));
@@ -228,22 +248,20 @@ function buildFindings({ sources, breaches, infostealers }: SensorEData): Findin
     if (employees > 0) findings.push(finding('infostealers.employees', 'high', [`Empleados afectados: ${employees}`, ...last(lastEmployeeMonth)]));
     if (users > 0) findings.push(finding('infostealers.users', 'medium', [`Usuarios afectados: ${users}`, ...last(lastUserMonth)]));
   }
-  const missing = (Object.keys(sources) as BreachSource[]).filter((s) => sources[s] !== 'ok');
+  // Una fuente apagada a propósito no es un dato faltante.
+  const missing = enabled.filter((s) => sources[s] !== 'ok');
   if (missing.length > 0) {
     findings.push(finding('source.incomplete', 'low', missing.map((s) => `Sin datos de ${BREACH_SOURCE_CREDITS[s].name}`)));
   }
   return findings;
 }
 
-/** Solo el valor exacto "true" lo enciende. Se lee en cada escaneo. */
-const isEnabled = () => process.env.MEF_ENABLE_EXTERNAL_BREACHES === 'true';
-
 export function createSensorE(opts: SensorEOptions = {}): Sensor<SensorEData> {
   return {
     id: 'E',
     name: 'external_breaches',
-    isApplicable: ({ mode }) => mode === 'verified_full' && isEnabled(),
-    run: ({ domain, signal }) => queryBreachSources(domain, signal, opts),
+    isApplicable: ({ mode }) => mode === 'verified_full' && enabledBreachSources(opts.env).length > 0,
+    run: ({ domain, signal }) => queryBreachSources(domain, signal, enabledBreachSources(opts.env), opts),
   };
 }
 

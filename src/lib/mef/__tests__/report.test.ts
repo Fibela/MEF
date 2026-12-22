@@ -31,23 +31,32 @@ describe('toSummary', () => {
     expect(s.sensors[0]).toMatchObject({ facts: {}, findings: [{ code: 'a.x', risk: 'low', facts: {} }] });
   });
 
+  const sensorE = (env: Record<string, string>) => createSensorE({
+    env,
+    fetch: async (url) => (url.includes('xposedornot')
+      ? Response.json({ exposedBreaches: [{ breachID: 'Foro', domain: D, breachedDate: '2020-01-01', exposedData: ['Passwords'] }] })
+      : new Response(null, { status: 503 })),
+  });
+
   it('Sensor E: una fuente caída no se muestra como cero y solo se acredita la que respondió', async () => {
-    const before = process.env.MEF_ENABLE_EXTERNAL_BREACHES;
-    process.env.MEF_ENABLE_EXTERNAL_BREACHES = 'true';
-    try {
-      const s = await run(createSensorE({
-        fetch: async (url) => (url.includes('xposedornot')
-          ? Response.json({ exposedBreaches: [{ breachID: 'Foro', domain: D, breachedDate: '2020-01-01', exposedData: ['Passwords'] }] })
-          : new Response(null, { status: 503 })),
-      }));
-      const [e] = s.sensors;
-      expect(e!.facts).toEqual({ breaches: 1, employees: 'unavailable', users: 'unavailable' });
-      expect(e!.credits).toEqual([{ name: 'XposedOrNot', url: 'https://xposedornot.com' }]);
-      expect(e!.findings.find((f) => f.code === 'e.breaches.passwords')!.facts).toEqual({ incidents: ['Foro (2020)'], dataTypes: ['password'] });
-      expect(e!.findings.find((f) => f.code === 'e.source.incomplete')!.facts).toEqual({ sources: ['Hudson Rock'] });
-    } finally {
-      if (before === undefined) delete process.env.MEF_ENABLE_EXTERNAL_BREACHES;
-      else process.env.MEF_ENABLE_EXTERNAL_BREACHES = before;
-    }
+    const [e] = (await run(sensorE({ MEF_ENABLE_EXTERNAL_BREACHES: 'true', MEF_ENABLE_HUDSON_ROCK: 'true' }))).sensors;
+    expect(e!.facts).toEqual({ breaches: 1, employees: 'unavailable', users: 'unavailable' });
+    expect(e!.credits).toEqual([{ name: 'XposedOrNot', url: 'https://xposedornot.com' }]);
+    expect(e!.findings.find((f) => f.code === 'e.breaches.passwords')!.facts).toEqual({ incidents: ['Foro (2020)'], dataTypes: ['password'] });
+    expect(e!.findings.find((f) => f.code === 'e.source.incomplete')!.facts).toEqual({ sources: ['Hudson Rock'] });
+  });
+
+  it('Sensor E: con Hudson Rock apagado, el informe no lo menciona', async () => {
+    const [e] = (await run(sensorE({ MEF_ENABLE_EXTERNAL_BREACHES: 'true' }))).sensors;
+    expect(e!.facts).toEqual({ breaches: 1 });
+    expect(e!.findings.map((f) => f.code)).toEqual(['e.breaches.passwords']);
+    expect(JSON.stringify(e)).not.toContain('Hudson');
+  });
+
+  it('Sensor E: con XposedOrNot apagado, el informe no habla de brechas', async () => {
+    const [e] = (await run(createSensorE({
+      env: { MEF_ENABLE_HUDSON_ROCK: 'true' }, fetch: async () => Response.json({ employees: 0, users: 2 }),
+    }))).sensors;
+    expect(e!.facts).toEqual({ employees: 0, users: 2 });
   });
 });
