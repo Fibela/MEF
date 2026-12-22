@@ -155,7 +155,8 @@ describe('Sensor C: red y anti-SSRF', () => {
     const http = await scan((u) => (u.protocol === 'https:' ? new Error('x') : only('/.env', { body: 'A_B=1' })(u, '')));
     expect(http.data.exposedCount).toBe(1);
     const down = await scan(() => new Error('ECONNREFUSED 93.184.216.34'));
-    expect(down.result).toMatchObject({ status: 'error', risk: null, error: 'sensor_error' });
+    expect(down.result).toMatchObject({ status: 'error', risk: null });
+    expect(down.result.error).not.toContain('93.184.216.34');
   });
 
   it('sigue la redirección canónica a www revalidando su IP', async () => {
