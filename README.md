@@ -1,7 +1,7 @@
 # MEF — Monitor de Exposición y Filtraciones
 
 Módulo para `premoscorp.com`. Sensores a nivel dominio, costo $0, sin PII ni pasos de remediación.
-Todos son pasivos salvo el Sensor C, que solo corre en dominios verificados por su dueño.
+Todos son pasivos salvo el Sensor C. Los sensores C y E solo corren en dominios verificados por su dueño.
 
 ## Estado
 
@@ -15,6 +15,8 @@ Todos son pasivos salvo el Sensor C, que solo corre en dominios verificados por 
   `GITHUB_TOKEN` opcional. Devuelve solo conteos agregados, nunca nombres de repos ni cuentas.
 - `src/lib/mef/verification.ts` — verificación §5 por DNS TXT (`premos-verify=`). `supabaseStore.ts` la guarda en Supabase.
 - `src/lib/mef/sensors/sensorC.ts` — Sensor C: archivos sensibles expuestos, con detección de soft-404. Solo `verified_full`.
+- `src/lib/mef/sensors/sensorE.ts` — Sensor E: brechas externas (XposedOrNot y Hudson Rock). **Apagado por defecto**;
+  exige `MEF_ENABLE_EXTERNAL_BREACHES=true` y `verified_full`. Solo nombres de brechas, años, categorías y conteos.
 - `src/lib/mef/scan.ts` — `runMefScan`: punto de entrada para la API. Decide el modo en el servidor.
 - `supabase/migrations/` — tabla `mef_domain_verifications` (RLS activo, sin acceso público).
 
@@ -28,6 +30,21 @@ Todos son pasivos salvo el Sensor C, que solo corre en dominios verificados por 
 El TXT es público, así que no basta para saber quién pide el escaneo: la llave evita que un tercero vea los
 archivos expuestos de un dominio ajeno ya verificado. El TXT se consulta en cada escaneo; retirarlo revoca el permiso.
 La API debe usar siempre `runMefScan`: `runSensors` no comprueba la autorización.
+
+## Fuentes externas de brechas (Sensor E)
+
+Con `MEF_ENABLE_EXTERNAL_BREACHES` ausente o con cualquier valor distinto de `true`, el sensor sale como `skipped` y no
+hace ninguna petición. Encenderlo es una decisión legal, no técnica. Lo que dicen las fuentes (revisado el 21 dic 2026):
+
+- **XposedOrNot** ([condiciones](https://xposedornot.com/terms)): la API gratuita es para uso personal, investigación,
+  educación y herramientas gratuitas; un servicio a clientes o que genere ingresos necesita un plan comercial. Exige dar
+  crédito al mostrar los datos: usar `BREACH_SOURCE_CREDITS`. Límite: 2/s, 50/h y 100/día por IP.
+- **Hudson Rock** ([condiciones](https://www.hudsonrock.com/tos)): el endpoint gratuito no pide llave, pero sus condiciones
+  no dicen si se permite el uso comercial. Conviene pedir confirmación por escrito.
+
+Si una fuente falla, `data.sources` lo indica y aparece el hallazgo `e.source.incomplete`; si fallan las dos, el sensor
+termina en error. Hudson Rock solo se consulta para el dominio principal, no para subdominios. El Sensor E no forma parte
+de `mef:smoke` porque el registro de Actions es público.
 
 ## Desarrollo
 
