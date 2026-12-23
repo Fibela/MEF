@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MefDns } from '../dns';
 import { runSensors } from '../runner';
 import { analyzeTyposquatting, createSensorB, generateVariants, MAX_VARIANTS, MIN_VARIANTS, splitDomain } from '../sensors/sensorB';
 import { dnsError, fakeDns } from './fakeDns';
@@ -175,5 +176,49 @@ describe('analyzeTyposquatting', () => {
   it('se integra con el runner', async () => {
     const scan = await runSensors([createSensorB({ dns: fakeDns({ a: { 'premoscorp.net': ['45.1.1.1'] } }) })], D, 'public_passive');
     expect(scan.results[0]).toMatchObject({ sensor: 'B', name: 'typosquatting', status: 'ok', risk: 'medium', light: 'yellow' });
+  });
+});
+
+describe('DNS lento', () => {
+  afterEach(() => vi.useRealTimers());
+  const zone = fakeDns({
+    a: { [D]: ['198.51.99.1'], 'premoscorp.mx': ['198.51.99.1'] },
+    mx: { 'prem0scorp.com': [{ exchange: 'mail.malo.net', priority: 10 }] },
+  });
+  /** Retrasa las respuestas de los nombres que elija `ms`. */
+  const delayed = (ms: (host: string) => number): MefDns => {
+    const wait = <T>(host: string, f: () => Promise<T>) => new Promise<void>((r) => setTimeout(r, ms(host))).then(f);
+    return {
+      resolve4: (h) => wait(h, () => zone.resolve4(h)), resolve6: (h) => wait(h, () => zone.resolve6(h)),
+      resolveMx: (h) => wait(h, () => zone.resolveMx(h)), resolveTxt: (h) => wait(h, () => zone.resolveTxt(h)),
+    };
+  };
+  const scan = async (dns: MefDns) => {
+    vi.useFakeTimers();
+    const p = runSensors([createSensorB({ dns })], D, 'public_passive');
+    await vi.advanceTimersByTimeAsync(8_000);
+    return p;
+  };
+
+  it('conserva lo resuelto cuando una variante no responde y marca la cobertura como parcial', async () => {
+    const r = await scan(delayed((h) => (h === 'premoscorp.net' ? 60_000 : 10)));
+    expect(r).toMatchObject({ overallRisk: 'high', coverage: 'partial' });
+    expect(r.results[0]).toMatchObject({ status: 'ok', data: { failedCount: 1, mailCapableCount: 1, sharedInfrastructureCount: 1 } });
+    expect(r.results[0]!.findings.map((f) => f.code)).toContain('b.lookup.partial');
+    expect(r.results[0]!.durationMs).toBeLessThan(8_000);
+  });
+
+  it('si cada consulta tarda 5 s, termina completo: lo propio y las variantes van a la vez', async () => {
+    expect(await scan(delayed(() => 5_000))).toMatchObject({ coverage: 'full', results: [{ status: 'ok' }] });
+  });
+
+  it('sin respuesta del dominio propio no acusa a nadie', async () => {
+    const r = await scan(delayed((h) => (h === D ? 60_000 : 10)));
+    expect(r.results[0]).toMatchObject({ status: 'error', error: 'dns_lookup_failed', findings: [] });
+  });
+
+  it('un fallo de DNS que sí respondió no vuelve parcial la cobertura', async () => {
+    const dns = fakeDns({ a: { 'premoscorp.net': dnsError('ESERVFAIL') } });
+    expect(await runSensors([createSensorB({ dns })], D, 'public_passive')).toMatchObject({ coverage: 'full' });
   });
 });

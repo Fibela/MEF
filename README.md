@@ -96,7 +96,7 @@ toque el MEF. Su registro es público, así que solo imprime estados, conteos y 
 ### Resultado del escaneo
 
 - `overallRisk` es `null` si ningún sensor terminó: no se revisó nada y no debe mostrarse en verde ni guardarse en caché.
-- `coverage` (`full` / `partial` / `none`) dice si algún sensor falló. Con `partial`, el riesgo solo cubre lo revisado.
+- `coverage` (`full` / `partial` / `none`) dice si algún sensor falló o no alcanzó a revisar todo (el Sensor B cierra a los 7 s con lo que haya). Con `partial`, el riesgo solo cubre lo revisado.
 
 ### Entorno
 

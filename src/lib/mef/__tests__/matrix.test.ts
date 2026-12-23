@@ -261,11 +261,11 @@ describe('fallos simultáneos', () => {
     expect(r).toMatchObject({ overallRisk: 'low', coverage: 'partial' });
   });
 
-  it('DNS colgado: A y B se agotan, D termina', async () => {
+  it('DNS colgado: A se agota, B cierra antes sin concluir, D termina', async () => {
     vi.useFakeTimers();
     const p = scan({}, { dns: { resolveMx: never, resolveTxt: never, resolve4: never, resolve6: never } });
     await vi.advanceTimersByTimeAsync(8_000);
-    expect((await p).results.map((x) => x.status)).toEqual(['timeout', 'timeout', 'ok']);
+    expect((await p).results.map((x) => x.status)).toEqual(['timeout', 'error', 'ok']);
   });
 
   it('un hallazgo alto se conserva aunque otro sensor falle', async () => {

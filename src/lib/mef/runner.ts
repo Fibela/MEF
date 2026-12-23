@@ -31,7 +31,7 @@ export const PUBLIC_ERROR_CODES: ReadonlySet<string> = new Set([
   'breach_sources_unavailable',
 ]);
 
-/** Cuántos sensores aplicables terminaron: todos, algunos o ninguno. Los omitidos no cuentan. */
+/** Cuántos sensores aplicables terminaron su revisión: todos, algunos o ninguno. Los omitidos no cuentan. */
 export type ScanCoverage = 'full' | 'partial' | 'none';
 
 export interface RunOptions {
@@ -86,6 +86,7 @@ async function runOne(
       light: riskToLight(out.risk),
       findings: out.findings,
       data: out.data,
+      ...(out.incomplete ? { incomplete: true } : {}),
       durationMs: now() - started,
     };
   } finally {
@@ -131,6 +132,6 @@ export async function runSensors(
   const applicable = results.filter((r) => r.status !== 'skipped');
   const risks = results.flatMap((r) => (r.risk ? [r.risk] : []));
   const coverage: ScanCoverage =
-    risks.length === 0 ? 'none' : risks.length === applicable.length ? 'full' : 'partial';
+    risks.length === 0 ? 'none' : risks.length === applicable.length && !results.some((r) => r.incomplete) ? 'full' : 'partial';
   return { domain, mode, overallRisk: risks.length ? maxRisk(risks) : null, coverage, results };
 }

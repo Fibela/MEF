@@ -49,6 +49,8 @@ export interface SensorResult<TData = unknown> {
   /** Datos estructurados propios de cada sensor (solo metadatos agregados). */
   data: TData | null;
   durationMs: number;
+  /** El sensor terminó sin alcanzar a revisar todo: la cobertura del escaneo es parcial. */
+  incomplete?: boolean;
   /** Código de error (ver PUBLIC_ERROR_CODES en runner.ts), nunca con datos de terceros. */
   error?: string;
 }
@@ -66,6 +68,8 @@ export interface SensorOutput<TData = unknown> {
   risk: RiskLevel;
   findings: Finding[];
   data: TData;
+  /** true si se acabó el tiempo y las conclusiones solo cubren lo que sí se revisó. */
+  incomplete?: boolean;
 }
 
 export interface Sensor<TData = unknown> {
