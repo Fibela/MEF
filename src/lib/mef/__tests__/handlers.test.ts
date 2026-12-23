@@ -12,7 +12,7 @@ const post = (body: unknown, ip = '203.0.113.9') => new Request('https://x/', {
   method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify(body),
 });
 
-function setup(fail: { error?: string } = {}) {
+function setup(fail: { error?: string; partial?: boolean } = {}) {
   let clock = 1_800_000_000_000;
   const now = () => clock;
   const runs: string[] = [];
@@ -24,6 +24,10 @@ function setup(fail: { error?: string } = {}) {
       return { risk: 'medium', findings: [], data: null };
     } },
     { id: 'C', name: 'c', isApplicable: ({ mode }) => mode === 'verified_full', run: async () => ({ risk: 'critical', findings: [], data: { web: 'reachable', checked: 7, exposedCount: 1 } }) },
+    { id: 'D', name: 'd', isApplicable: () => fail.partial !== undefined, run: async () => {
+      if (fail.partial) throw new Error('github_rate_limited');
+      return { risk: 'low', findings: [], data: null };
+    } },
   ];
   const api = createHandlers({
     sensors, now, verifications: memoryStore(), scans: createMemoryScanCache(now), limiter: createMemoryRateLimiter(now),
@@ -75,11 +79,38 @@ describe('scan', () => {
     expect(await report(await s.api.scan(post({ domain: D, accessKey })))).toMatchObject({ mode: 'public_passive', verification: 'txt_not_found' });
   });
 
-  it('no guarda resultados incompletos', async () => {
+  it('no guarda un escaneo en el que nada terminó', async () => {
     const s = setup({ error: 'dns_lookup_failed' });
     expect(await report(await s.api.scan(post({ domain: D })))).toMatchObject({ overallRisk: null, coverage: 'none', cached: false });
     await s.api.scan(post({ domain: D }));
     expect(s.runs).toHaveLength(2);
+  });
+
+  it('sin cupo entrega el resultado parcial reciente en vez del 429; con cupo vuelve a escanear', async () => {
+    const fail = { partial: true };
+    const s = setup(fail);
+    expect(await report(await s.api.scan(post({ domain: D })))).toMatchObject({ coverage: 'partial', cached: false });
+    expect(await report(await s.api.scan(post({ domain: D })))).toMatchObject({ coverage: 'partial', cached: false });
+    for (let i = 0; i < 3; i++) await s.api.scan(post({ domain: `d${i}.com` }));
+
+    const blocked = await s.api.scan(post({ domain: D }));
+    expect(blocked.status).toBe(200);
+    expect(await report(blocked)).toMatchObject({ domain: D, coverage: 'partial', cached: true });
+    expect(s.runs).toHaveLength(5);
+    expect((await s.api.scan(post({ domain: 'otro.com' }))).status).toBe(429);
+
+    fail.partial = false;
+    expect(await report(await s.api.scan(post({ domain: D }, '203.0.113.10')))).toMatchObject({ coverage: 'full', cached: false });
+    expect(await report(await s.api.scan(post({ domain: D })))).toMatchObject({ coverage: 'full', cached: true });
+  });
+
+  it('un parcial verificado nunca se entrega sin la llave', async () => {
+    const s = setup({ partial: true });
+    const accessKey = await s.verified();
+    await s.api.scan(post({ domain: D, accessKey }));
+    for (let i = 0; i < 4; i++) await s.api.scan(post({ domain: `d${i}.com` }));
+    expect((await s.api.scan(post({ domain: D }))).status).toBe(429);
+    expect(await report(await s.api.scan(post({ domain: D, accessKey })))).toMatchObject({ mode: 'verified_full', cached: true });
   });
 
   it('distingue el dominio inexistente', async () => {

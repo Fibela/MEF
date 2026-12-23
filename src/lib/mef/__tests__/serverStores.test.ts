@@ -50,15 +50,23 @@ describe('límite en Supabase', () => {
 describe('caché en Supabase', () => {
   it('filtra por dominio, modo y antigüedad', async () => {
     const f = fake([{ summary_json: summary, created_at: '2026-12-22T00:00:00Z' }]);
-    const hit = await createSupabaseScanCache(f.opts, () => Date.parse('2026-12-22T01:00:00Z')).get('a.com', 'public_passive');
+    const hit = await createSupabaseScanCache(f.opts, () => Date.parse('2026-12-22T01:00:00Z')).get('a.com', 'public_passive', 'full');
     expect(hit).toEqual({ summary, createdAt: new Date('2026-12-22T00:00:00Z') });
     expect(Object.fromEntries(f.calls[0]!.url.searchParams)).toMatchObject({
       domain: 'eq.a.com', scan_mode: 'eq.public_passive', created_at: 'gt.2026-12-21T01:00:00.000Z', limit: '1',
+      'summary_json->>coverage': 'eq.full',
+    });
+  });
+  it('un resultado parcial se pide aparte y solo dura 15 minutos', async () => {
+    const f = fake([]);
+    await createSupabaseScanCache(f.opts, () => Date.parse('2026-12-22T01:00:00Z')).get('a.com', 'public_passive', 'partial');
+    expect(Object.fromEntries(f.calls[0]!.url.searchParams)).toMatchObject({
+      created_at: 'gt.2026-12-22T00:45:00.000Z', 'summary_json->>coverage': 'eq.partial',
     });
   });
   it('ignora versiones anteriores del informe y respuestas vacías', async () => {
-    expect(await createSupabaseScanCache(fake([{ summary_json: { ...summary, v: 0 }, created_at: '2026-12-22T00:00:00Z' }]).opts).get('a.com', 'public_passive')).toBeNull();
-    expect(await createSupabaseScanCache(fake([]).opts).get('a.com', 'public_passive')).toBeNull();
+    expect(await createSupabaseScanCache(fake([{ summary_json: { ...summary, v: 0 }, created_at: '2026-12-22T00:00:00Z' }]).opts).get('a.com', 'public_passive', 'full')).toBeNull();
+    expect(await createSupabaseScanCache(fake([]).opts).get('a.com', 'public_passive', 'full')).toBeNull();
   });
   it('guarda solo las columnas de mef_scans', async () => {
     const f = fake(null, 201);
