@@ -125,19 +125,50 @@ describe('Sensor C: .env con claves en minúscula', () => {
   });
 });
 
+describe('Sensor C: servidores que no atienden HEAD', () => {
+  const noHead = (status: number, get: Handler): Handler => (u, m) => (m === 'HEAD' ? { status } : get(u, m));
+
+  it.each([400, 403, 404, 405, 410, 501])('detecta el archivo si HEAD da %i y GET da 200', async (status) => {
+    const { data } = await scan(noHead(status, only('/.env', { body: 'db_password=S3creto' })));
+    expect(data).toMatchObject({ exposedCount: 1, exposedByCategory: { credentials: 1 }, checked: 7, inconclusive: 0 });
+  });
+
+  it('un soft-404 que solo aparece en GET no genera hallazgos', async () => {
+    const { result, data } = await scan(noHead(404, () => ({ type: 'text/html', body: SPA })));
+    expect(result).toMatchObject({ risk: 'low', findings: [] });
+    expect(data).toMatchObject({ exposedCount: 0, soft404: 7 });
+  });
+
+  it('sigue la redirección a www aunque solo la dé GET, y no sale del dominio', async () => {
+    const to = (host: string): Handler => noHead(405, (u) =>
+      u.hostname === D ? { status: 301, location: `https://${host}${u.pathname}` } : only('/.env', { body: 'A_B=1' })(u, 'GET'));
+    expect((await scan(to(`www.${D}`))).data.exposedCount).toBe(1);
+    const out = await scan(to('tercero.com'));
+    expect(out.data).toMatchObject({ exposedCount: 0, checked: 7 });
+    expect(out.calls.some((c) => c.url.includes('tercero'))).toBe(false);
+  });
+
+  it('si GET falla en el servidor, no es concluyente', async () => {
+    const r = await scan((u, m) => ({ status: u.pathname === '/.env' && m === 'GET' ? 503 : 404 }));
+    expect(r.data).toMatchObject({ checked: 6, inconclusive: 1 });
+  });
+});
+
 describe('Sensor C: peticiones acotadas', () => {
-  it('solo hace HEAD a las 7 rutas si ninguna responde 200', async () => {
+  it('si HEAD da 404, confirma con un solo GET por ruta', async () => {
     const { calls } = await scan(() => ({ status: 404 }));
-    expect(calls.map((c) => c.method)).toEqual(Array(7).fill('HEAD'));
-    expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
+    expect(calls.map((c) => c.method)).toEqual(Array(7).fill(['HEAD', 'GET']).flat());
+    expect([...new Set(calls.map((c) => new URL(c.url).pathname))].sort()).toEqual(
       ['/.env', '/.git/HEAD', '/backup.sql', '/backup.zip', '/db.sql', '/phpinfo.php', '/wp-config.php.bak'],
     );
     expect(SENSITIVE_FILES).toHaveLength(7);
   });
 
-  it('hace GET únicamente tras un HEAD 200', async () => {
-    const { calls } = await scan(only('/.env', { body: 'A_B=1' }));
-    expect(calls.filter((c) => c.method === 'GET').map((c) => c.url)).toEqual([`https://${D}/.env`]);
+  it('no hace GET si HEAD redirige fuera, falla en el servidor o pide esperar', async () => {
+    for (const reply of [{ status: 302, location: '/' }, { status: 503 }, { status: 408 }, { status: 429 }]) {
+      const { calls } = await scan(() => reply);
+      expect(calls.every((c) => c.method === 'HEAD')).toBe(true);
+    }
   });
 
   it('espacia las peticiones', async () => {
@@ -147,7 +178,7 @@ describe('Sensor C: peticiones acotadas', () => {
 
   it('se detiene ante un 429 y lo declara no concluyente', async () => {
     const { calls, result, data } = await scan((u) => (u.pathname === SENSITIVE_FILES[0]!.path ? { status: 404 } : { status: 429 }));
-    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.method)).toEqual(['HEAD', 'GET', 'HEAD']);
     expect(data).toMatchObject({ checked: 1, inconclusive: 6 });
     expect(result.findings).toMatchObject([{ code: 'c.inconclusive', risk: 'low' }]);
   });
