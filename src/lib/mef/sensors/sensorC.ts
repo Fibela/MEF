@@ -3,7 +3,8 @@
  *
  * Es el único sensor que toca el sitio del cliente, y lo hace de forma acotada:
  *  - 7 rutas fijas, una petición a la vez y con pausa entre ellas.
- *  - HEAD primero; GET de 512 bytes como máximo y solo si HEAD respondió 200.
+ *  - HEAD primero; luego GET de 512 bytes como máximo si HEAD dio 200 o un rechazo (404, 405…), porque
+ *    hay servidores que no atienden HEAD. Sin GET tras una redirección ajena, un 5xx o un 429.
  *  - Solo el dominio verificado y su "www", a IPs públicas validadas y fijadas (anti-SSRF).
  *
  * Un 200 no basta: el contenido debe tener la firma del tipo de archivo; si no, es un soft-404.
@@ -127,7 +128,9 @@ export interface SensorCOptions {
 type Outcome = 'exposed' | 'soft404' | 'absent' | 'inconclusive';
 
 const MAX_REDIRECTS = 2;
-const INCONCLUSIVE_STATUS = new Set([405, 408, 425, 429]);
+const isInconclusive = (status: number) => status >= 500 || status === 408 || status === 425 || status === 429;
+/** HEAD rechazado de un modo que no dice nada sobre GET. */
+const rejectsHead = (status: number) => status === 501 || (status >= 400 && !isInconclusive(status));
 
 function finding(code: string, risk: RiskLevel, evidence: string[]): Finding {
   return { code: `c.${code}`, risk, evidence, whyItMattersKey: `mef.why.c.${code}` };
@@ -215,18 +218,23 @@ export async function scanSensitiveFiles(
 
   const inspect = async (file: SensitiveFile): Promise<Outcome> => {
     let { url, res } = await head(file.path);
-    for (let hops = 0; res.status >= 300 && res.status < 400; hops++) {
-      const next = allowedRedirect(url, res.location, domain);
+    let got: ProbeResponse | null = null;
+    for (let hops = 0; ; hops++) {
+      // Un 200 se confirma con GET. Un rechazo también: el 404 de HEAD no garantiza el de GET.
+      got = res.status === 200 || rejectsHead(res.status) ? await request(url, 'GET') : null;
+      const last = got ?? res;
+      if (last.status < 300 || last.status >= 400) break;
+      const next = allowedRedirect(url, last.location, domain);
       if (!next) return 'absent';
       if (hops === MAX_REDIRECTS) return 'inconclusive';
       url = next;
       res = await request(url, 'HEAD');
     }
-    if (res.status >= 500 || INCONCLUSIVE_STATUS.has(res.status)) return 'inconclusive';
-    if (res.status !== 200) return 'absent';
-
-    const got = await request(url, 'GET');
-    if (got.status !== 200 && got.status !== 206) return 'inconclusive';
+    if (!got) return isInconclusive(res.status) ? 'inconclusive' : 'absent';
+    if (got.status !== 200 && got.status !== 206) {
+      // HEAD dijo que existe y GET no lo entrega: respuestas contradictorias.
+      return res.status === 200 || isInconclusive(got.status) ? 'inconclusive' : 'absent';
+    }
     if (file.matches(got.body, got.contentType ?? '')) return 'exposed';
     // Se pidió sin comprimir; si llega comprimido no hay forma de comparar la firma.
     return got.contentEncoding && got.contentEncoding !== 'identity' ? 'inconclusive' : 'soft404';

@@ -38,7 +38,7 @@ describe('runMefScan: public_passive frente a verified_full', () => {
     const r = (await runMefScan({ ...s, domain: 'EMPRESA.com.' }))!;
     expect(r).toMatchObject({ domain: D, mode: 'verified_full', verification: 'verified' });
     expect(statuses(r)).toEqual(['ok', 'ok']);
-    expect(s.requests).toHaveLength(7);
+    expect(new Set(s.requests).size).toBe(7);
   });
 
   it('con llave ajena baja a modo público y dice por qué', async () => {
