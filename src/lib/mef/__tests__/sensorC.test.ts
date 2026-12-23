@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { HttpProbe, ProbeResponse } from '../httpProbe';
 import { runSensors } from '../runner';
@@ -84,6 +85,43 @@ describe('Sensor C: soft-404', () => {
     ['tipo incompatible', { type: 'image/png', body: 'APP_KEY=x' }],
   ])('descarta %s', async (_n, reply) => {
     expect((await scan(() => reply)).data).toMatchObject({ exposedCount: 0, soft404: 7 });
+  });
+});
+
+describe('Sensor C: portal que responde 200 a todo', () => {
+  // Primeros 512 bytes de la portada del portal, tomados el 22-12-2026.
+  const PORTAL = readFileSync(new URL('./fixtures/portal-shell.html', import.meta.url));
+  const HTML = 'text/html; charset=utf-8';
+
+  it('la portada real en las 7 rutas da exposedCount 0 y soft404 7', async () => {
+    const { data } = await scan(() => ({ type: HTML, body: PORTAL }));
+    expect(data).toMatchObject({ exposedCount: 0, soft404: 7, inconclusive: 0 });
+  });
+
+  it('un /.env verdadero dentro de la SPA da exposedCount 1 y soft404 6', async () => {
+    const { result, data } = await scan((u) => (u.pathname === '/.env' ? { body: 'DB_PASSWORD=x\n' } : { type: HTML, body: PORTAL }));
+    expect(data).toMatchObject({ exposedCount: 1, exposedByCategory: { credentials: 1 }, soft404: 6 });
+    expect(result.risk).toBe('critical');
+  });
+});
+
+describe('Sensor C: .env con claves en minúscula', () => {
+  it.each([
+    ['simple', 'db_password=S3creto\n'],
+    ['con comentario, comillas y export', '# local\nexport api_key="a b;c"\nmailFrom=\'x\'\n'],
+    ['mezcla de mayúsculas', 'app_name=x\nAPP_KEY=base64:abc=\n'],
+    ['cortado en el byte 512', `db_host=localhost\n${'a_b=1\n'.repeat(82)}token=(sin terminar`],
+  ])('detecta un archivo %s', async (_n, body) => {
+    expect((await scan(only('/.env', { body }))).data.exposedCount).toBe(1);
+  });
+
+  it.each([
+    ['JavaScript minificado', 'a=function(){return 1};b=2'],
+    ['texto con un signo igual', 'total = 5 unidades\nGracias por su visita'],
+    ['una sola clave seguida de prosa', 'pagina=1\nEsta página no existe'],
+    ['una consulta', 'q=1&r=2'],
+  ])('descarta %s', async (_n, body) => {
+    expect((await scan(only('/.env', { type: 'text/plain', body }))).data).toMatchObject({ exposedCount: 0, soft404: 1 });
   });
 });
 

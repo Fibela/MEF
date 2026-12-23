@@ -17,7 +17,7 @@ import type { Finding, RiskLevel, Sensor, SensorOutput } from '../types';
 
 export { splitDomain };
 
-export type VariantTechnique = 'omission' | 'transposition' | 'homoglyph' | 'tld' | 'repetition' | 'hyphenation';
+export type VariantTechnique = 'omission' | 'transposition' | 'homoglyph' | 'tld' | 'repetition' | 'hyphenation' | 'brand_root';
 
 export interface Variant {
   domain: string;
@@ -59,6 +59,9 @@ export const ALT_TLDS = ['com', 'com.mx', 'mx', 'net'] as const;
 /** TLDs de relleno, solo para nombres cortos que no alcanzan el mínimo con las otras técnicas. */
 export const FILLER_TLDS = ['org', 'co', 'info', 'io', 'biz', 'app'] as const;
 
+/** TLDs que se revisan para cada raíz de marca. */
+export const BRAND_TLDS = [...ALT_TLDS, ...FILLER_TLDS, 'dev'] as const;
+
 /** Homóglifos ASCII básicos (secuencia original → sustituto visualmente similar). */
 const HOMOGLYPHS: Array<[string, string]> = [
   ['o', '0'], ['0', 'o'], ['l', '1'], ['i', '1'], ['1', 'l'], ['i', 'l'], ['l', 'i'],
@@ -84,8 +87,11 @@ function roundRobin<T>(lists: T[][]): T[] {
  * Genera variantes deterministas del dominio. Para dominios cuyo nombre es punycode (IDN)
  * solo se varía el TLD: mutar "xn--..." produce nombres sin sentido. De un subdominio se varía el
  * dominio registrable, que es lo que un atacante puede registrar.
+ *
+ * `brandRoots` agrega nombres de marca más cortos que el dominio ("premos" para premoscorp.com), que
+ * ninguna mutación produce. Van aparte de `max` para no desplazar a las demás variantes.
  */
-export function generateVariants(domain: string, max = MAX_VARIANTS): Variant[] {
+export function generateVariants(domain: string, max = MAX_VARIANTS, opts: { brandRoots?: string[] } = {}): Variant[] {
   const { label, suffix } = splitDomain(domain);
   const build = (l: string, s = suffix) => `${l}.${s}`;
   const isIdn = label.startsWith('xn--');
@@ -131,9 +137,13 @@ export function generateVariants(domain: string, max = MAX_VARIANTS): Variant[] 
     ...roundRobin([repetition, hyphenation]),
     ...fillerTld,
   ];
-  return uniqueBy(ordered, (v) => v.domain)
-    .filter((v) => v.domain !== domain && v.domain.split('.').every((l) => LABEL_RE.test(l)))
-    .slice(0, max);
+  const valid = (v: Variant) => v.domain !== domain && v.domain.split('.').every((l) => LABEL_RE.test(l));
+  const base = uniqueBy(ordered, (v) => v.domain).filter(valid).slice(0, max);
+  const brand: Variant[] = (opts.brandRoots ?? [])
+    .map((r) => r.trim().toLowerCase())
+    .filter((r) => LABEL_RE.test(r))
+    .flatMap((r) => BRAND_TLDS.map((t) => ({ domain: build(r, t), technique: 'brand_root' as const })));
+  return uniqueBy([...base, ...brand.filter(valid)], (v) => v.domain);
 }
 
 // ---------- resolución ----------
@@ -189,8 +199,12 @@ function finding(code: string, risk: RiskLevel, evidence: string[]): Finding {
   return { code: `b.${code}`, risk, evidence, whyItMattersKey: `mef.why.b.${code}` };
 }
 
-export async function analyzeTyposquatting(domain: string, dns: MefDns): Promise<SensorOutput<SensorBData>> {
-  const variants = generateVariants(domain);
+export async function analyzeTyposquatting(
+  domain: string,
+  dns: MefDns,
+  opts: { brandRoots?: string[] } = {},
+): Promise<SensorOutput<SensorBData>> {
+  const variants = generateVariants(domain, MAX_VARIANTS, opts);
 
   // Infraestructura del dominio objetivo, para no alarmar por variantes del mismo titular.
   // De un subdominio cuenta también la del dominio principal, que es donde suele estar el correo.
@@ -249,6 +263,8 @@ export interface SensorBOptions {
   /** Inyecta un DNS (tests). Si no se da, se crea uno nativo por ejecución, cancelable por el runner. */
   dns?: MefDns;
   dnsServers?: string[];
+  /** Raíces de marca adicionales. Sin ellas, el sensor se comporta igual que antes. */
+  brandRoots?: string[];
 }
 
 export function createSensorB(opts: SensorBOptions = {}): Sensor<SensorBData> {
@@ -256,7 +272,7 @@ export function createSensorB(opts: SensorBOptions = {}): Sensor<SensorBData> {
     id: 'B',
     name: 'typosquatting',
     run: ({ domain, signal }) =>
-      analyzeTyposquatting(domain, opts.dns ?? createSystemDns({ signal, servers: opts.dnsServers })),
+      analyzeTyposquatting(domain, opts.dns ?? createSystemDns({ signal, servers: opts.dnsServers }), { brandRoots: opts.brandRoots }),
   };
 }
 

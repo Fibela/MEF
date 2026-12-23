@@ -11,6 +11,7 @@ Todos son pasivos salvo el Sensor C. Los sensores C y E solo corren en dominios 
 - `src/lib/mef/sensors/sensorA.ts` — Sensor A: MX, SPF, `_dmarc`, DNSBL (`dbl.spamhaus.org`, `multi.surbl.org`, `zen.spamhaus.org`).
 - `src/lib/mef/sensors/sensorB.ts` — Sensor B: typosquatting. 15–25 variantes deterministas (TLD alterno, omisión, intercambio,
   homóglifos ASCII) y `resolve4` + `resolve6` + `resolveMx` en paralelo. Solo DNS, sin HTTP ni IPs en la salida.
+  Con `createSensorB({ brandRoots: ['premos'] })` revisa además ese nombre en los TLD de `BRAND_TLDS`.
 - `src/lib/mef/sensors/sensorD.ts` — Sensor D: menciones en repos públicos de GitHub (`search/repositories`).
   `GITHUB_TOKEN` opcional. Devuelve solo conteos agregados, nunca nombres de repos ni cuentas.
 - `src/lib/mef/verification.ts` — verificación §5 por DNS TXT (`premos-verify=`). `supabaseStore.ts` la guarda en Supabase.
