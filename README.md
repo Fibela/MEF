@@ -54,7 +54,9 @@ El sitio llama a `createMefHandlers({ supabase, env, hashClient })` y publica tr
 - 5 escaneos por IP cada 15 minutos y 10 comprobaciones de TXT. La caché no cuenta. Si el contador falla, no se escanea (503).
 - La IP se guarda como hash con secreto y caduca en 15 minutos. Se lee de `x-real-ip` o `x-forwarded-for`: el servidor que
   aloja la API tiene que sobrescribir esas cabeceras (Vercel lo hace).
-- Un resultado `verified_full` en caché solo se entrega con la llave. Los resultados incompletos no se guardan.
+- Un resultado `verified_full` en caché solo se entrega con la llave. 
+- Un resultado con cobertura `partial` se guarda 15 minutos y solo se entrega a quien ya agotó el límite, en lugar del 429.
+  Con cupo disponible se vuelve a escanear. Los de cobertura `none` no se guardan.
 - "www." se quita antes de escanear y de verificar.
 
 ## Fuentes externas de brechas (Sensor E)
@@ -94,7 +96,7 @@ toque el MEF. Su registro es público, así que solo imprime estados, conteos y 
 ### Resultado del escaneo
 
 - `overallRisk` es `null` si ningún sensor terminó: no se revisó nada y no debe mostrarse en verde ni guardarse en caché.
-- `coverage` (`full` / `partial` / `none`) dice si algún sensor falló. Con `partial`, el riesgo solo cubre lo revisado.
+- `coverage` (`full` / `partial` / `none`) dice si algún sensor falló o no alcanzó a revisar todo (el Sensor B cierra a los 7 s con lo que haya). Con `partial`, el riesgo solo cubre lo revisado.
 
 ### Entorno
 

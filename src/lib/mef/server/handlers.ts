@@ -96,12 +96,16 @@ export function createHandlers(deps: MefServerDeps) {
         verification = auth.authorized ? 'verified' : auth.reason;
       }
       const mode: ScanMode = verification === 'verified' ? 'verified_full' : 'public_passive';
-      const hit = await deps.scans.get(domain, mode).catch(() => null);
+      const hit = await deps.scans.get(domain, mode, 'full').catch(() => null);
       if (hit) return reply(hit.summary, verification, hit.createdAt, true);
 
       // Solo los escaneos nuevos cuentan para el límite.
       const limited = await limit(deps, SCAN_RULE, req);
-      if (limited) return limited;
+      if (limited) {
+        // Sin cupo para repetirlo, un resultado parcial reciente sirve más que un rechazo.
+        const partial = limited.status === 429 ? await deps.scans.get(domain, mode, 'partial').catch(() => null) : null;
+        return partial ? reply(partial.summary, verification, partial.createdAt, true) : limited;
+      }
 
       const result = await runMefScan({
         domain, accessKey, dns: deps.dns, store: deps.verifications, sensors: deps.sensors,
@@ -110,8 +114,8 @@ export function createHandlers(deps: MefServerDeps) {
       if (result.results.some((r) => r.error === 'domain_not_found')) return fail('domain_not_found', 404);
 
       const summary = toSummary(result);
-      // Un resultado parcial no se guarda: congelaría 24 h una falla pasajera.
-      if (summary.coverage === 'full') await deps.scans.save(summary).catch(() => undefined);
+      // Un resultado parcial se guarda, pero solo se entrega a quien agotó el límite: con cupo se vuelve a escanear.
+      if (summary.coverage !== 'none') await deps.scans.save(summary).catch(() => undefined);
       return reply(summary, result.verification, new Date(now()), false);
     },
 
